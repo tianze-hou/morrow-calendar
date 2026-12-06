@@ -182,22 +182,69 @@ export interface ListParams {
   to?: string;
   q?: string;
   limit?: number;
+  offset?: number;
   /** 多个分组 id；传空数组表示「没有任何可见分组」，服务端会返回空集 */
   calendarIds?: string[];
   deleted?: boolean;
 }
 
+function eventListPath({ from, to, q, limit, offset, calendarIds, deleted }: ListParams): string {
+  const qs = new URLSearchParams();
+  if (from) qs.set('from', from);
+  if (to) qs.set('to', to);
+  if (q) qs.set('q', q);
+  if (limit !== undefined) qs.set('limit', String(limit));
+  if (offset !== undefined) qs.set('offset', String(offset));
+  if (deleted) qs.set('deleted', 'true');
+  if (calendarIds) qs.set('calendar_ids', calendarIds.join(','));
+  return `/events?${qs.toString()}`;
+}
+
+function paginationError(): ApiError {
+  return new ApiError('日程分页未能完整加载，请刷新后重试', 'INTERNAL_ERROR', 200);
+}
+
+/** 仅完整加载成功才返回，避免把部分结果当成当前范围内的全部日程。 */
+async function listAllEvents(params: Omit<ListParams, 'offset'> = {}): Promise<ScheduleEvent[]> {
+  // 快照过滤条件，防止调用方在两页之间修改传入数组。
+  const query = { ...params, calendarIds: params.calendarIds ? [...params.calendarIds] : undefined };
+  const all: ScheduleEvent[] = [];
+  const ids = new Set<string>();
+  let offset = 0;
+  let expectedTotal: number | undefined;
+  // 异常服务端即便不断返回新 id，也不能让浏览器无限请求；触顶时报错而非截断。
+  for (let page = 0; page < 1000; page += 1) {
+    const { data, meta } = await requestWithMeta<ScheduleEvent[]>(eventListPath({ ...query, offset }));
+    if (!Array.isArray(data)) throw paginationError();
+    if (meta.offset !== undefined && meta.offset !== offset) throw paginationError();
+    if (meta.total !== undefined) {
+      if (typeof meta.total !== 'number' || !Number.isSafeInteger(meta.total) || meta.total < 0) {
+        throw paginationError();
+      }
+      if (expectedTotal !== undefined && expectedTotal !== meta.total) throw paginationError();
+      expectedTotal = meta.total;
+    }
+    for (const event of data) {
+      if (!event || typeof event.id !== 'string' || !event.id || ids.has(event.id)) throw paginationError();
+      ids.add(event.id);
+    }
+    all.push(...data);
+    offset += data.length;
+    if (expectedTotal !== undefined) {
+      if (offset > expectedTotal || (data.length === 0 && offset < expectedTotal)) throw paginationError();
+      if (offset === expectedTotal) return all;
+    } else if (data.length === 0) {
+      // 旧响应没有 meta 时，不猜服务端页长，读到空页才算结束。
+      return all;
+    }
+  }
+  throw paginationError();
+}
+
 export const events = {
-  list: ({ from, to, q, limit, calendarIds, deleted }: ListParams = {}) => {
-    const qs = new URLSearchParams();
-    if (from) qs.set('from', from);
-    if (to) qs.set('to', to);
-    if (q) qs.set('q', q);
-    if (limit) qs.set('limit', String(limit));
-    if (deleted) qs.set('deleted', 'true');
-    if (calendarIds) qs.set('calendar_ids', calendarIds.join(','));
-    return request<ScheduleEvent[]>(`/events?${qs.toString()}`);
-  },
+  /** 保留单页返回数组的公共契约。 */
+  list: (params: ListParams = {}) => request<ScheduleEvent[]>(eventListPath(params)),
+  listAll: listAllEvents,
 
   create: (input: CreateEventInput) =>
     request<WriteResult<ScheduleEvent>>('/events', { method: 'POST', body: JSON.stringify(input) }),

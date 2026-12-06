@@ -58,3 +58,29 @@ test('client consumes shared response types instead of defining a parallel envel
     && ['Envelope', 'ApiResponse', 'ApiSuccess', 'ApiFailure'].includes(node.name.text));
   assert.equal(duplicates.length, 0);
 });
+
+test('App range loads use the complete-list API instead of the single-page compatibility API', () => {
+  const methods: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'api') {
+      methods.push(node.expression.name.text);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source('src/App.tsx'));
+  assert.equal(methods.filter(method => method === 'listAll').length, 2);
+  assert.equal(methods.includes('list'), false);
+});
+
+test('TrashPanel wires both loaded-count and deletion confirmation to the shared total summary', () => {
+  const expressions: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)
+      && node.expression.text === 'summary') expressions.push(node.name.text);
+    ts.forEachChild(node, visit);
+  }
+  visit(source('src/components/TrashPanel.tsx'));
+  assert.ok(expressions.includes('countLabel'));
+  assert.ok(expressions.includes('confirmation'));
+});

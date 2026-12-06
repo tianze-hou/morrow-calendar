@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import dayjs from 'dayjs';
 import type { ScheduleEvent } from '../../shared/types';
 import { ApiError, events as eventsApi } from '../api/client';
+import { trashSummary } from '../lib/trash-summary';
 import { COLOR_HEX } from './colors';
 import { Btn, Empty, Icon, Modal, Notice } from './ui';
 
@@ -17,6 +18,7 @@ export function TrashPanel({
   onChanged: () => void;
 }) {
   const [items, setItems] = useState<ScheduleEvent[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,10 +27,13 @@ export function TrashPanel({
   async function load() {
     setLoading(true);
     setError(null);
+    setConfirmEmpty(false);
     try {
-      const { data } = await eventsApi.trash();
+      const { data, meta } = await eventsApi.trash();
       setItems(data);
+      setTotal(trashSummary(data.length, meta.total).total);
     } catch (e) {
+      setTotal(null);
       setError(e instanceof ApiError ? e.message : '读取回收站失败');
     } finally {
       setLoading(false);
@@ -71,6 +76,7 @@ export function TrashPanel({
   }
 
   async function emptyAll() {
+    if (loading || error || busyId !== null) return;
     if (!confirmEmpty) {
       setConfirmEmpty(true);
       return;
@@ -89,6 +95,8 @@ export function TrashPanel({
     }
   }
 
+  const summary = trashSummary(items.length, total);
+
   return (
     <Modal
       open={open}
@@ -99,7 +107,7 @@ export function TrashPanel({
       footer={
         <>
           <span className="text-xs text-muted-foreground">
-            {loading ? '读取中…' : `共 ${items.length} 条`}
+            {loading ? '读取中…' : summary.countLabel}
           </span>
           <div className="flex gap-2">
             <Btn variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
@@ -109,7 +117,7 @@ export function TrashPanel({
             <Btn
               variant="danger"
               size="sm"
-              disabled={items.length === 0 || busyId === '__all__'}
+              disabled={loading || Boolean(error) || (total ?? items.length) === 0 || busyId !== null}
               onClick={() => void emptyAll()}
             >
               <Icon name="empty" size={14} />
@@ -128,7 +136,7 @@ export function TrashPanel({
       {confirmEmpty && (
         <div className="mb-3">
           <Notice tone="warn">
-            将永久删除上方的 {items.length} 条日程，无法恢复。再次点击按钮确认。
+            {summary.confirmation}
           </Notice>
         </div>
       )}
@@ -136,7 +144,7 @@ export function TrashPanel({
       {loading ? (
         <Empty text="读取中…" />
       ) : items.length === 0 ? (
-        <Empty text="回收站是空的" />
+        <Empty text={total === 0 ? '回收站是空的' : '暂无已加载日程，请刷新查看'} />
       ) : (
         <ul className="divide-y divide-border">
           {items.map((item) => (

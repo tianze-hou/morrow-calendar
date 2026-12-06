@@ -319,8 +319,8 @@ export default function App() {
     void (async () => {
       try {
         const list = visibleRange
-          ? await api.list({ from: visibleRange.from, to: visibleRange.to })
-          : await api.list({ limit: 500 });
+          ? await api.listAll({ from: visibleRange.from, to: visibleRange.to })
+          : await api.listAll();
         if (!cancelled && seq === requestSeq.current) setEvents(list);
       } catch (e) {
         if (cancelled || seq !== requestSeq.current) return;

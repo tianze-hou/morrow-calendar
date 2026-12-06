@@ -121,7 +121,7 @@ npm run passwd -- --user admin --password '新口令'
 ```text
 请在本机部署 morrow calendar（一个带 AI-native REST 后端的日程系统）。
 
-1. 环境：需要 Node.js ≥ 22 与 npm，先 `node -v` 确认版本。
+1. 环境：需要 Node.js 22.13+（22 LTS）或 24+ 与 npm，先 `node -v` 确认版本。精确支持范围由 `deploy/check-node.cjs` 与 package engines 约束。
 2. 获取代码并装依赖：
    git clone https://github.com/tianze-hou/morrow-calendar.git
    cd morrow-calendar && npm install

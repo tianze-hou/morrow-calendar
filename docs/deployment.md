@@ -9,7 +9,7 @@
 
 | 依赖 | 版本要求 | 说明 |
 | --- | --- | --- |
-| Node.js | ≥ 22 | 用到原生 `fetch`、`node:sqlite` 回退路径、`crypto.randomUUID`。推荐 22 LTS |
+| Node.js | 22.13+ 或 24+ | 支持范围 `^22.13.0 \|\| >=24.0.0`；用到无标记 `node:sqlite` 备份回退路径。由 `deploy/check-node.cjs` 统一检查 |
 | npm | ≥ 10 | 随 Node 一起装 |
 | SQLite 驱动 | 二选一 | 默认优先 `better-sqlite3`（原生，Node 22 有预编译包，通常无需工具链）；装不上会打印中文警告并自动回退 `node-sqlite3-wasm`（纯 WASM，零编译） |
 | curl | 任意 | 部署脚本用它做健康检查 |
@@ -72,7 +72,7 @@ npm run build:server   # 只出 dist-server/
 sudo bash deploy/deploy.sh
 ```
 
-脚本按顺序完成：环境检查（Node ≥ 22）→ `npm ci --omit=dev` + `npm run build` → 同步产物到 `/opt/morrow-calendar` → 创建 `morrow` 系统用户 → 生成 `/etc/morrow-calendar.env` → 安装并启动 systemd 服务 → 健康检查。可重复执行。
+脚本按顺序完成：环境检查（Node 22.13+ 或 24+）→ 安装完整构建依赖并 `npm run build` → 同步产物与运行时依赖到 `/opt/morrow-calendar` 并仅在安装目录剪除开发依赖 → 创建 `morrow` 系统用户 → 保留或生成 `/etc/morrow-calendar.env` → 安装并启动 systemd 服务 → 健康检查。可重复执行。源码构建目录保留开发依赖供后续复用。
 
 常用运维命令：
 

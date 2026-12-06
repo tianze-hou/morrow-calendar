@@ -43,7 +43,7 @@ function run(command, args, env = {}, cwd = root) {
       childEnv.BASH_ENV = path.join(harness, 'env.sh').replaceAll('\\', '/');
       childEnv.TEST_BIN = harness;
       childEnv.REAL_NODE = process.execPath.replaceAll('\\', '/');
-      for (const key of ['DB_PATH', 'DATA_DIR', 'BACKUP_DIR', 'APP_DIR', 'TMP']) {
+      for (const key of ['DB_PATH', 'DATA_DIR', 'BACKUP_DIR', 'APP_DIR', 'TMP', 'VERSION_FILE', 'BACKUP_MARKER']) {
         if (childEnv[key]) childEnv[key] = childEnv[key].replaceAll('\\', '/');
       }
     }
@@ -207,7 +207,11 @@ echo "$(date '+%Y-%m-%d %H:%M:%S') 备份完成：\${BACKUP_DIR}/calendar-\${STA
   const wrongCanary = fs.readFileSync(wrongSource);
   const script = path.join(dir, 'stage.sh');
   fs.writeFileSync(script, 'set -euo pipefail\nlog(){ :; }; die(){ echo "$*" >&2; exit 1; }; take_lock(){ :; }\n' + targetPreflight + '\n' + stage);
-  const env = { DO_BACKUP: '1', APP_DIR: app, TMP: tmp, DB_PATH: source, DATA_DIR: wrongDir, BACKUP_DIR: path.join(dir, 'backups') };
+  const env = {
+    DO_BACKUP: '1', APP_DIR: app, TMP: tmp, DB_PATH: source, DATA_DIR: wrongDir,
+    BACKUP_DIR: path.join(dir, 'backups'), VERSION_FILE: path.join(dir, 'version'),
+    TARGET_SHA: 'target-release', DO_FORCE: '0', CURRENT_SHA: 'before-lock',
+  };
   const legacyBackups = path.join(dir, 'legacy-backups');
   const legacyResult = await run(bash, [installedBackup], { ...env, BACKUP_DIR: legacyBackups });
   assert.equal(legacyResult.status, 0, legacyResult.output);
@@ -240,6 +244,50 @@ echo "$(date '+%Y-%m-%d %H:%M:%S') 备份完成：\${BACKUP_DIR}/calendar-\${STA
   assert.notEqual(missingAgain.status, 0);
   assert.ok(!fs.existsSync(path.join(dir, 'missing-target-backups')));
   assert.ok(!stage.includes('cp -a'));
+});
+
+test('updater refreshes version under lock, skips installed target, and force still backs up', async (t) => {
+  const dir = fixture(t);
+  const targetDeploy = path.join(dir, 'target/src/deploy');
+  fs.mkdirSync(targetDeploy, { recursive: true });
+  const marker = path.join(dir, 'backup-called');
+  fs.writeFileSync(path.join(targetDeploy, 'backup.sh'), '#!/usr/bin/env bash\nprintf "called\\n" >> "$BACKUP_MARKER"\n');
+  const source = path.join(dir, 'source.db');
+  seed(source);
+  const version = path.join(dir, 'version');
+  const script = path.join(dir, 'locked-stage.sh');
+  // The fake lock changes the version file exactly at lock acquisition, after
+  // CURRENT_SHA was read by the caller. Everything after it is production text.
+  fs.writeFileSync(script, `set -euo pipefail
+log(){ echo "$*"; }
+die(){ echo "$*" >&2; exit 1; }
+take_lock(){ printf '%s\\n' "$LOCKED_SHA" > "$VERSION_FILE"; }
+${stage}
+printf 'CURRENT_SHA=%s\\n' "$CURRENT_SHA"
+`);
+  const env = {
+    DO_BACKUP: '1', DB_PATH: source, TMP: path.join(dir, 'target'),
+    VERSION_FILE: version, TARGET_SHA: 'target-release', DO_FORCE: '0',
+    CURRENT_SHA: 'stale-before-lock', LOCKED_SHA: 'installed-while-downloading',
+    BACKUP_MARKER: marker, BACKUP_DIR: path.join(dir, 'backups'),
+  };
+  fs.writeFileSync(version, 'stale-before-lock\n');
+  const refreshed = await run(bash, [script], env);
+  assert.equal(refreshed.status, 0, refreshed.output);
+  assert.match(refreshed.output, /CURRENT_SHA=installed-while-downloading/);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'called\n');
+  fs.rmSync(marker);
+
+  const skipped = await run(bash, [script], { ...env, LOCKED_SHA: env.TARGET_SHA });
+  assert.equal(skipped.status, 0, skipped.output);
+  assert.match(skipped.output, /无需重复部署/);
+  assert.ok(!fs.existsSync(marker), 'same target without force must not invoke backup');
+  assert.ok(!skipped.output.includes('CURRENT_SHA='), 'skip exits before later deployment stages');
+
+  const forced = await run(bash, [script], { ...env, LOCKED_SHA: env.TARGET_SHA, DO_FORCE: '1' });
+  assert.equal(forced.status, 0, forced.output);
+  assert.match(forced.output, /CURRENT_SHA=target-release/);
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'called\n', 'force continues to backup even for installed target');
 });
 
 test('package and four deployment entries share the Node 22.13 or 24+ runtime rule', async () => {

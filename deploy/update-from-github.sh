@@ -231,6 +231,14 @@ tar xzf "$TMP/src.tgz" -C "$TMP/src" --strip-components=1
 
 # ── 9. 备份数据库 ──────────────────────────────────────────────
 take_lock
+# Downloads are private, but another updater may have installed a release while
+# this process was fetching. Rollback metadata must describe the code under lock.
+CURRENT_SHA=""
+[ -f "$VERSION_FILE" ] && CURRENT_SHA="$(sed -n 1p "$VERSION_FILE")"
+if [ "$CURRENT_SHA" = "$TARGET_SHA" ] && [ "$DO_FORCE" -eq 0 ]; then
+  log "另一个更新已安装目标版本，无需重复部署"
+  exit 0
+fi
 if [ "$DO_BACKUP" -eq 1 ]; then
   log "备份数据库（使用本次目标版本的 backup.sh）"
   [ -f "$DB_PATH" ] || die "数据库不存在：$DB_PATH；已中止升级"

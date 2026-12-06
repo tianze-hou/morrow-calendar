@@ -41,7 +41,8 @@
     "seed": "tsx server/src/scripts/seed.ts",
     "token": "tsx server/src/scripts/token.ts",
     "passwd": "tsx server/src/scripts/passwd.ts",
-    "smoke": "tsx server/src/scripts/smoke.ts"
+    "smoke": "tsx server/src/scripts/smoke.ts",
+    "test:data-safety": "node --test tests/data-safety.test.mjs"
   },
   "dependencies": {
     "@ilamy/calendar": "^3.2.1",

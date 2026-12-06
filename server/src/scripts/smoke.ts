@@ -5,28 +5,35 @@
  *
  * 用法：
  *   npm run smoke                                 对本地临时实例跑
- *   SCHEDULE_API_BASE=https://域名/api npm run smoke   对已部署的服务器跑同一套断言
- *     （远端模式需要一个可用的管理员账号，见下方 REMOTE_USER / REMOTE_PASSWORD）
+ *   仅支持本机隔离实例；设置 SCHEDULE_API_BASE 会直接拒绝执行。
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
-process.env.PORT = process.env.PORT ?? '8799';
-process.env.DB_PATH = process.env.DB_PATH ?? path.resolve(process.cwd(), 'data', 'smoke.db');
-process.env.TZ_NAME = process.env.TZ_NAME ?? 'Asia/Shanghai';
-process.env.AUTH_ENABLED = process.env.AUTH_ENABLED ?? 'true';
-process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? 'smoke-admin-pw';
+// Reject before importing application modules or creating/opening any database.
+if (process.env.SCHEDULE_API_BASE !== undefined) {
+  throw new Error('SCHEDULE_API_BASE is blocked: smoke mutates data and only supports an isolated local instance');
+}
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'morrow-smoke-'));
+process.on('exit', () => fs.rmSync(tempDir, { recursive: true, force: true }));
+process.env.PORT = '0';
+process.env.DB_PATH = path.join(tempDir, 'smoke.db');
+process.env.TZ_NAME = 'Asia/Shanghai';
+process.env.AUTH_ENABLED = 'true';
+process.env.ADMIN_USERNAME = 'admin';
+process.env.ADMIN_PASSWORD = 'smoke-admin-pw';
+process.env.COOKIE_SECURE = 'false';
 
 const { createApp } = await import('../app');
 const { config } = await import('../config');
 const { bootstrap } = await import('../bootstrap');
 const { closeDb } = await import('../db/index');
 
-const REMOTE = process.env.SCHEDULE_API_BASE?.replace(/\/+$/, '');
-const BASE = REMOTE ?? `http://127.0.0.1:${config.port}/api`;
+let BASE: string;
 
-const ADMIN_USER = process.env.REMOTE_USER ?? 'admin';
-const ADMIN_PASS = process.env.REMOTE_PASSWORD ?? 'smoke-admin-pw';
+const ADMIN_USER = 'admin';
+const ADMIN_PASS = 'smoke-admin-pw';
 
 let failures = 0;
 
@@ -93,38 +100,25 @@ const errCode = (r: { json: Record<string, unknown> }) =>
   (r.json.error as { code?: string } | undefined)?.code;
 const data = <T,>(r: { json: Record<string, unknown> }) => r.json.data as T;
 
-/**
- * 临时库的清理。前后各做一次：前一次保证起点干净（重复跑结果一致），后一次不留垃圾。
- *
- * 必须连 -journal 一起删：进程若在上一次运行中异常退出，会留下未回收的回滚日志；
- * 带着这个陈旧日志去打开一个全新的库，SQLite 会尝试回滚而报 "disk I/O error"。
- */
-function wipeTempDb() {
-  if (REMOTE) return; // 远端模式绝不动服务器上的数据
-  for (const suffix of ['', '-wal', '-shm', '-journal', '.lock']) {
-    try {
-      fs.rmSync(`${config.dbPath}${suffix}`, { recursive: true, force: true });
-    } catch {
-      /* 清理失败不影响测试结果 */
-    }
-  }
-}
-
 async function main() {
-  wipeTempDb();
-  console.log(`\n== morrow calendar 冒烟自测 ==\n目标：${BASE}\n`);
-
   let server: import('node:http').Server | null = null;
-  if (!REMOTE) {
-    const app = createApp();
-    await bootstrap();
-    server = app.listen(config.port);
-  }
-
-  const admin = new Jar();
-  const other = new Jar();
 
   try {
+    const app = createApp();
+    await bootstrap();
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve, reject) => {
+      server!.once('listening', resolve);
+      server!.once('error', reject);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback TCP listener');
+    BASE = `http://127.0.0.1:${address.port}/api`;
+    console.log(`\n== morrow calendar 冒烟自测 ==\n目标：${BASE}\n`);
+
+    const admin = new Jar();
+    const other = new Jar();
+
     /* ── 1. 公开端点 ───────────────────────────────────── */
     const meta = await call('GET', '/meta');
     check('GET /api/meta 返回 200', meta.status === 200);
@@ -536,16 +530,16 @@ async function main() {
     const settings2 = await call('GET', '/settings', undefined, { jar: admin });
     check('恢复默认生效', data<{ theme: string }>(settings2).theme === 'day');
   } finally {
-    server?.close();
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
     await closeDb().catch(() => undefined);
-  }
-
-  if (!REMOTE) {
-    wipeTempDb();
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 
   console.log(`\n结果：${failures === 0 ? '全部通过 ✓' : `${failures} 项失败 ✗`}\n`);
   process.exit(failures === 0 ? 0 : 1);
 }
 
-main();
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});

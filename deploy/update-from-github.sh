@@ -12,8 +12,8 @@
 #
 # 安全方面沿用了 update.sh 的前提：**代码归代码目录，数据归数据目录**
 #   - 代码：APP_DIR（本脚本整体替换）
-#   - 数据：DATA_DIR 下的 calendar.db（在代码目录之外，升级全程不碰，只备份）
-#   任一步失败都会自动回滚到上一版本的代码。
+#   - 数据：DB_PATH 指定的数据库（在代码目录之外，升级前做一致性备份）
+#   部署失败时尝试回滚代码；这不回滚数据库，也不证明旧代码兼容新数据库。
 #
 # 用法（在服务器上执行，需 root）：
 #   sudo morrow-update                  # 升到默认分支最新（短命令由本脚本自己维护）
@@ -153,7 +153,7 @@ if [ "$DO_ROLLBACK" -eq 1 ]; then
   if [ -n "$PREV_SHA" ]; then
     printf '%s\nref: rollback\nupdated: %s\n' "$PREV_SHA" "$(date '+%Y-%m-%d %H:%M:%S')" > "$VERSION_FILE"
   fi
-  log "已回滚${PREV_SHA:+到 ${PREV_SHA:0:7}}。数据库未改动"
+  log "代码已回滚${PREV_SHA:+到 ${PREV_SHA:0:7}}；数据库未恢复备份，请单独验证数据和结构兼容性"
   exit 0
 fi
 
@@ -211,16 +211,12 @@ fi
 
 # ── 8. 备份数据库 ──────────────────────────────────────────────
 take_lock
-if [ "$DO_BACKUP" -eq 1 ] && [ -f "$DB_PATH" ]; then
+if [ "$DO_BACKUP" -eq 1 ]; then
   log "备份数据库"
-  if [ -f "$APP_DIR/deploy/backup.sh" ]; then
-    bash "$APP_DIR/deploy/backup.sh" || die "备份失败，已中止升级（不冒险动生产数据）"
-  else
-    STAMP="$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$BACKUP_DIR"
-    cp -a "$DB_PATH" "$BACKUP_DIR/calendar.db.$STAMP"
-    log "已备份到 $BACKUP_DIR/calendar.db.$STAMP"
-  fi
+  [ -f "$DB_PATH" ] || die "数据库不存在：$DB_PATH；已中止升级"
+  [ -f "$APP_DIR/deploy/backup.sh" ] || die "缺少安全备份入口 deploy/backup.sh；已中止升级"
+  DB_PATH="$DB_PATH" BACKUP_DIR="$BACKUP_DIR" bash "$APP_DIR/deploy/backup.sh" \
+    || die "备份失败，已中止升级（不冒险动生产数据）"
 fi
 
 # ── 9. 下载源码包 ──────────────────────────────────────────────
@@ -301,7 +297,7 @@ rollback() {
   if ( export SKIP_INSTALL=0 SYNC_DEPS=1; bash "$PREV_DIR/deploy/deploy.sh" ); then
     sync_source "$PREV_DIR" || true
     [ -n "$CURRENT_SHA" ] && write_version "$CURRENT_SHA" "rollback"
-    log "已回滚到 ${CURRENT_SHA:0:7}"
+    log "代码已回滚到 ${CURRENT_SHA:0:7}；数据库未恢复备份，须验证兼容性"
   else
     die "回滚也失败了。请手动执行：bash $PREV_DIR/deploy/deploy.sh，并查看 journalctl -u $SERVICE_NAME -n 100"
   fi
@@ -313,7 +309,7 @@ if bash "$WORK_DIR/deploy/deploy.sh"; then
 else
   warn "部署失败"
   rollback
-  die "已回滚到上一版本，服务应已恢复。失败原因请看上面的输出"
+  die "已尝试恢复上一版本代码；数据库未回滚，服务与数据兼容性须单独验证。失败原因请看上面的输出"
 fi
 
 # 这一轮真的装过依赖，才写下「可现在复用」的标记

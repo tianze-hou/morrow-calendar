@@ -8,26 +8,51 @@
 #
 set -euo pipefail
 
-DATA_DIR="${DATA_DIR:-/var/lib/morrow-calendar}"
+umask 077
+
+# Explicit DB_PATH wins; DATA_DIR is the backwards-compatible directory default.
+DB_PATH="${DB_PATH:-${DATA_DIR:-/var/lib/morrow-calendar}/calendar.db}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/morrow-calendar}"
 KEEP_DAYS="${KEEP_DAYS:-30}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
+[[ "$KEEP_DAYS" =~ ^[0-9]+$ ]] || { echo 'KEEP_DAYS must be a non-negative integer' >&2; exit 1; }
+[ -f "$DB_PATH" ] && [ -s "$DB_PATH" ] || { echo "Database missing or empty: $DB_PATH" >&2; exit 1; }
+# Resolve before changing directory; all paths reach Node via argv, never code.
+DB_PATH="$(cd "$(dirname "$DB_PATH")" && pwd)/$(basename "$DB_PATH")"
 mkdir -p "$BACKUP_DIR"
+BACKUP_DIR="$(cd "$BACKUP_DIR" && pwd)"
+TMP_DIR="$(mktemp -d "$BACKUP_DIR/.calendar-backup.XXXXXXXX")"
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+SNAPSHOT="$TMP_DIR/snapshot.db"
 
 if command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 "$DATA_DIR/calendar.db" ".backup '${BACKUP_DIR}/calendar-${STAMP}.db'"
+  # A fixed relative output name avoids SQLite dot-command path quoting entirely.
+  (cd "$TMP_DIR" && sqlite3 -readonly "$DB_PATH" '.timeout 10000' '.backup snapshot.db')
+  [ "$(sqlite3 -readonly "$SNAPSHOT" 'PRAGMA integrity_check;')" = ok ]
 else
-  # 没有 sqlite3 时用 VACUUM INTO（SQLite 3.27+），由 Node 侧驱动执行
-  node -e "
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync('$DATA_DIR/calendar.db');
-    db.exec(\"VACUUM INTO '$BACKUP_DIR/calendar-$STAMP.db'\");
-    db.close();
-  "
+  node - "$DB_PATH" "$SNAPSHOT" <<'NODE'
+const fs = require('node:fs');
+const { DatabaseSync } = require('node:sqlite');
+const [source, target] = process.argv.slice(2);
+if (!fs.statSync(source).isFile() || fs.statSync(source).size === 0) throw new Error('Database missing or empty');
+const db = new DatabaseSync(source, { readOnly: true });
+try {
+  db.exec('PRAGMA busy_timeout = 10000');
+  db.prepare('VACUUM INTO ?').run(target);
+} finally { db.close(); }
+const copy = new DatabaseSync(target, { readOnly: true });
+try {
+  const rows = copy.prepare('PRAGMA integrity_check').all();
+  if (rows.length !== 1 || Object.values(rows[0])[0] !== 'ok') throw new Error('Backup integrity check failed');
+} finally { copy.close(); }
+NODE
 fi
 
-gzip -f "${BACKUP_DIR}/calendar-${STAMP}.db"
-find "$BACKUP_DIR" -name 'calendar-*.db.gz' -mtime "+${KEEP_DAYS}" -delete
+gzip "$SNAPSHOT"
+# Unique staging suffix prevents simultaneous invocations overwriting a backup.
+FINAL="$BACKUP_DIR/calendar-${STAMP}-${TMP_DIR##*.}.db.gz"
+mv -- "$SNAPSHOT.gz" "$FINAL"
+find "$BACKUP_DIR" -maxdepth 1 -type f -name 'calendar-*.db.gz' -mtime "+${KEEP_DAYS}" -delete
 
-echo "$(date '+%Y-%m-%d %H:%M:%S') 备份完成：${BACKUP_DIR}/calendar-${STAMP}.db.gz"
+echo "$(date '+%Y-%m-%d %H:%M:%S') 备份完成：$FINAL"

@@ -1,4 +1,4 @@
-name: Client contracts
+name: Contracts and data safety
 
 on:
   push:
@@ -18,5 +18,6 @@ jobs:
           cache: npm
       - run: npm ci --include=dev --no-audit --no-fund
       - run: npm test
+      - run: npm run test:data-safety
       - run: npm run typecheck
       - run: npm run build

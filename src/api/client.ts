@@ -1,4 +1,7 @@
 import type {
+  ApiFailure,
+  ApiResponse,
+  ApiSuccess,
   ApiToken,
   ApiTokenCreated,
   AppSettings,
@@ -16,14 +19,14 @@ import type {
   WriteResult,
 } from '../../shared/types';
 
-const BASE = import.meta.env.VITE_API_BASE ?? '/api';
+const BASE = import.meta.env?.VITE_API_BASE ?? '/api';
 
 export class ApiError extends Error {
   constructor(
     message: string,
     public readonly code: string,
     public readonly status: number,
-    public readonly details?: Array<{ field: string; message: string }>,
+    public readonly details?: ApiFailure['error']['details'],
     public readonly hint?: string,
   ) {
     super(message);
@@ -35,52 +38,68 @@ export class ApiError extends Error {
   }
 }
 
-interface Envelope<T> {
-  ok: boolean;
-  data?: T;
-  meta?: Record<string, unknown>;
-  error?: {
-    code: string;
-    message: string;
-    details?: Array<{ field: string; message: string }>;
-    hint?: string;
-  };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(BASE + path, {
-    credentials: 'include',
-    headers: { 'content-type': 'application/json' },
-    ...init,
-  });
+/** 只校验公共信封；各端点的领域数据仍由 shared 中的 DTO 描述。 */
+function isEnvelope(value: unknown): value is ApiResponse<unknown> {
+  if (!isRecord(value)) return false;
+  if (value.ok === true) {
+    return 'data' in value && (value.meta === undefined || isRecord(value.meta));
+  }
+  if (value.ok !== false || !isRecord(value.error)) return false;
+  const error = value.error;
+  return typeof error.code === 'string' && typeof error.message === 'string'
+    && (error.hint === undefined || typeof error.hint === 'string')
+    && (error.details === undefined || (Array.isArray(error.details) && error.details.every(
+      (detail: unknown) => isRecord(detail) && typeof detail.field === 'string' && typeof detail.message === 'string',
+    )));
+}
 
-  let json: Envelope<T>;
+/** JSON 与文件下载共用传输层，保留 cookie 凭据及调用方请求参数。 */
+async function transport(path: string, init?: RequestInit): Promise<Response> {
   try {
-    json = (await res.json()) as Envelope<T>;
+    return await fetch(BASE + path, { credentials: 'include', ...init });
+  } catch (error) {
+    throw new ApiError(error instanceof Error ? error.message : '连接服务端失败', 'INTERNAL_ERROR', 0);
+  }
+}
+
+async function readEnvelope<T>(res: Response): Promise<ApiSuccess<T>> {
+  let json: unknown;
+  try {
+    json = await res.json();
   } catch {
     throw new ApiError(`服务返回了非 JSON 响应（HTTP ${res.status}）`, 'INTERNAL_ERROR', res.status);
   }
-
+  if (!isEnvelope(json)) {
+    throw new ApiError(`服务返回了无效响应（HTTP ${res.status}）`, 'INTERNAL_ERROR', res.status);
+  }
   if (!json.ok) {
-    const err = json.error ?? { code: 'INTERNAL_ERROR', message: '未知错误' };
+    const err = json.error;
     throw new ApiError(err.message, err.code, res.status, err.details, err.hint);
   }
-  return json.data as T;
+  if (!res.ok) {
+    throw new ApiError(`请求失败（HTTP ${res.status}）`, 'INTERNAL_ERROR', res.status);
+  }
+  return json as ApiSuccess<T>;
+}
+
+async function requestEnvelope<T>(path: string, init?: RequestInit): Promise<ApiSuccess<T>> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  return readEnvelope<T>(await transport(path, { ...init, headers }));
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await requestEnvelope<T>(path, init)).data;
 }
 
 /** 需要同时拿到 data 与 meta 的场景（如设置来源、回收站条数）。 */
 async function requestWithMeta<T>(path: string, init?: RequestInit): Promise<{ data: T; meta: Record<string, unknown> }> {
-  const res = await fetch(BASE + path, {
-    credentials: 'include',
-    headers: { 'content-type': 'application/json' },
-    ...init,
-  });
-  const json = (await res.json()) as Envelope<T>;
-  if (!json.ok) {
-    const err = json.error ?? { code: 'INTERNAL_ERROR', message: '未知错误' };
-    throw new ApiError(err.message, err.code, res.status, err.details, err.hint);
-  }
-  return { data: json.data as T, meta: json.meta ?? {} };
+  const { data, meta } = await requestEnvelope<T>(path, init);
+  return { data, meta: meta ?? {} };
 }
 
 /* ───────────────────────────── 鉴权 ───────────────────────────── */
@@ -239,11 +258,9 @@ export async function downloadIcs(params: IcsParams = {}): Promise<{ blob: Blob;
   if (params.calendarId) qs.set('calendar_id', params.calendarId);
   if (params.ids?.length) qs.set('ids', params.ids.join(','));
 
-  const res = await fetch(`${BASE}/export/events.ics?${qs.toString()}`, { credentials: 'include' });
+  const res = await transport(`/export/events.ics?${qs.toString()}`);
   if (!res.ok) {
-    const json = (await res.json().catch(() => null)) as Envelope<unknown> | null;
-    const err = json?.error ?? { code: 'INTERNAL_ERROR', message: `导出失败（HTTP ${res.status}）` };
-    throw new ApiError(err.message, err.code, res.status, err.details, err.hint);
+    await readEnvelope<never>(res);
   }
 
   return { blob: await res.blob(), filename: filenameFrom(res.headers.get('content-disposition')) };

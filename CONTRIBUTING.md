@@ -14,9 +14,14 @@ npm run dev      # 后端 8787 + 前端 5173
 提交 PR 前请至少跑通：
 
 ```bash
+npm test             # Node + tsx 单测和客户端架构约束；mock fetch，不启动服务、不读写数据库
 npm run typecheck    # 全量类型检查
 npm run smoke        # 端到端自测，会起一个临时库并把结果打印出来
 ```
+
+`npm test` 先检查测试代码类型，再运行 HTTP 客户端与日程草稿转换测试。CI 运行该命令、
+`typecheck` 与完整构建，不运行 smoke。smoke 会继承 `DB_PATH`，且支持通过
+`SCHEDULE_API_BASE` 写入远端；运行它之前必须确认目标为隔离测试实例。
 
 ## 代码约定
 

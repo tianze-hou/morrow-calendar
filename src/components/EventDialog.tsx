@@ -1,23 +1,10 @@
 import { useEffect, useState } from 'react';
 import dayjs from 'dayjs';
-import { EVENT_COLORS, type CalendarGroup, type EventColor } from '../../shared/types';
+import { EVENT_COLORS, type CalendarGroup } from '../../shared/types';
+import type { DialogDraft } from '../lib/event-draft';
 import { comboKeys } from '../lib/hotkeys';
 import { COLOR_HEX, COLOR_LABEL } from './colors';
 import { Btn, Field, INPUT_CLS, Modal, Notice } from './ui';
-
-export interface DialogDraft {
-  /** 有 id 表示编辑，无 id 表示新建 */
-  id?: string;
-  title: string;
-  allDay: boolean;
-  /** datetime-local 用的本地时间串：YYYY-MM-DDTHH:mm */
-  start: string;
-  end: string;
-  location: string;
-  description: string;
-  color: EventColor;
-  calendarId: string;
-}
 
 export interface EventDialogProps {
   draft: DialogDraft;

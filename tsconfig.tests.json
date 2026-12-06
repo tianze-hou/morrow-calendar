@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["tests", "src/api/client.ts", "src/lib/event-draft.ts", "shared"]
+}

@@ -16,7 +16,6 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type CalendarGroup,
-  type CreateEventInput,
   type ScheduleEvent,
   type UpdateEventInput,
   type User,
@@ -27,7 +26,8 @@ import { CalendarApiBridge } from './components/CalendarApiBridge';
 import { CalendarSidebar } from './components/CalendarSidebar';
 import { COLOR_HEX } from './components/colors';
 import { ContextMenu, type MenuItem } from './components/ContextMenu';
-import { EventDialog, type DialogDraft } from './components/EventDialog';
+import { EventDialog } from './components/EventDialog';
+import { draftFromSchedule, eventInputFromDraft, type DialogDraft } from './lib/event-draft';
 import { LoginScreen } from './components/LoginScreen';
 import { AgendaNowLine, GridNowLine } from './components/NowIndicator';
 import { SetupScreen } from './components/SetupScreen';
@@ -111,21 +111,6 @@ type MenuState = MenuBody & { x: number; y: number };
 const LOCAL_FMT = 'YYYY-MM-DDTHH:mm';
 /** 视图切换时前后各多取 3 天，避免月视图边缘出现空白 */
 const RANGE_BUFFER_DAYS = 3;
-
-/** 领域模型 → 弹窗草稿。左键点事件和右键菜单走同一条路，字段不会两处漂。 */
-function draftFromSchedule(ev: ScheduleEvent): DialogDraft {
-  return {
-    id: ev.id,
-    title: ev.title,
-    allDay: ev.allDay,
-    start: dayjs(ev.start).format(LOCAL_FMT),
-    end: dayjs(ev.end).format(LOCAL_FMT),
-    location: ev.location ?? '',
-    description: ev.description ?? '',
-    color: ev.color ?? 'blue',
-    calendarId: ev.calendarId,
-  };
-}
 
 /** 事件的时间段文案，右键菜单顶部用。全天日程不写时分，免得像在撒谎。 */
 function eventTimeNote(ev: ScheduleEvent): string {
@@ -457,16 +442,7 @@ export default function App() {
 
   const handleCreate = useCallback(
     async (d: DialogDraft) => {
-      const payload: CreateEventInput = {
-        title: d.title.trim(),
-        start: dayjs(d.start).format('YYYY-MM-DDTHH:mm:ssZ'),
-        end: dayjs(d.end).format('YYYY-MM-DDTHH:mm:ssZ'),
-        allDay: d.allDay,
-        location: d.location.trim() || undefined,
-        description: d.description.trim() || undefined,
-        color: d.color,
-        calendarId: d.calendarId || undefined,
-      };
+      const payload = eventInputFromDraft(d, 'create');
       const res = await api.create(payload);
       setWarnings(collectWarnings(res));
       setDraft(null);
@@ -478,16 +454,7 @@ export default function App() {
 
   const handleUpdate = useCallback(
     async (d: DialogDraft) => {
-      const payload: UpdateEventInput = {
-        title: d.title.trim(),
-        start: dayjs(d.start).format('YYYY-MM-DDTHH:mm:ssZ'),
-        end: dayjs(d.end).format('YYYY-MM-DDTHH:mm:ssZ'),
-        allDay: d.allDay,
-        location: d.location.trim() || undefined,
-        description: d.description.trim() || undefined,
-        color: d.color,
-        calendarId: d.calendarId || undefined,
-      };
+      const payload = eventInputFromDraft(d, 'update');
       const res = await api.update(d.id!, payload);
       setWarnings(collectWarnings(res));
       setDraft(null);

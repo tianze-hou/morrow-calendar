@@ -37,6 +37,7 @@
     "start": "cross-env NODE_ENV=production node dist-server/index.mjs",
     "start:dev": "tsx server/src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.tests.json --noEmit && node --import tsx --test tests/*.test.ts",
     "seed": "tsx server/src/scripts/seed.ts",
     "token": "tsx server/src/scripts/token.ts",
     "passwd": "tsx server/src/scripts/passwd.ts",

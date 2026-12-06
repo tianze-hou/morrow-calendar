@@ -31,6 +31,8 @@ if command -v sqlite3 >/dev/null 2>&1; then
   (cd "$TMP_DIR" && sqlite3 -readonly "$DB_PATH" '.timeout 10000' '.backup snapshot.db')
   [ "$(sqlite3 -readonly "$SNAPSHOT" 'PRAGMA integrity_check;')" = ok ]
 else
+  node "$(dirname "${BASH_SOURCE[0]}")/check-node.cjs" \
+    || { echo "Node 需 22.13+ 或 24+ 才能无标记使用 node:sqlite" >&2; exit 1; }
   node - "$DB_PATH" "$SNAPSHOT" <<'NODE'
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');

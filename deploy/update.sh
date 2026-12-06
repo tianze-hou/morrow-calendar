@@ -55,7 +55,8 @@ fi
 # ── 1. 体检 ────────────────────────────────────────────────────
 log "体检"
 command -v node >/dev/null 2>&1 || die "未找到 node"
-[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || die "Node 需 22 或更高（当前 $(node -v)）"
+node "$REPO_DIR/deploy/check-node.cjs" \
+  || die "Node 需 22.13+ 或 24+（当前 $(node -v)）"
 command -v npm >/dev/null 2>&1 || die "未找到 npm"
 command -v git >/dev/null 2>&1 || die "未找到 git"
 [ -f "$REPO_DIR/deploy/deploy.sh" ] || die "找不到 deploy/deploy.sh，请在仓库工作副本里运行本脚本"
@@ -85,24 +86,11 @@ if [ "$DO_PULL" = 1 ]; then
 fi
 
 # ── 3. 升级前备份 ──────────────────────────────────────────────
-if [ "$DO_BACKUP" = 1 ] && [ -f "$DB_PATH" ]; then
+if [ "$DO_BACKUP" = 1 ]; then
   log "备份数据库"
-  mkdir -p "$BACKUP_DIR"
-  STAMP="$(date +%Y%m%d-%H%M%S)"
-  if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 "$DB_PATH" ".backup '${BACKUP_DIR}/calendar-preupdate-${STAMP}.db'"
-  else
-    node -e "
-      const { DatabaseSync } = require('node:sqlite');
-      const db = new DatabaseSync(process.argv[1]);
-      db.exec(\"VACUUM INTO '\" + process.argv[2] + \"'\");
-      db.close();
-    " "$DB_PATH" "${BACKUP_DIR}/calendar-preupdate-${STAMP}.db"
-  fi
-  gzip -f "${BACKUP_DIR}/calendar-preupdate-${STAMP}.db"
-  log "备份完成：${BACKUP_DIR}/calendar-preupdate-${STAMP}.db.gz"
-elif [ "$DO_BACKUP" = 1 ]; then
-  warn "还没有数据库文件（首次部署？），跳过备份"
+  [ -f "$REPO_DIR/deploy/backup.sh" ] || die "缺少安全备份入口 deploy/backup.sh；已中止升级"
+  DB_PATH="$DB_PATH" BACKUP_DIR="$BACKUP_DIR" bash "$REPO_DIR/deploy/backup.sh" \
+    || die "备份失败，已中止升级"
 fi
 
 # ── 4. 拉取目标版本 ────────────────────────────────────────────

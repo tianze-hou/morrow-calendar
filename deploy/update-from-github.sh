@@ -86,7 +86,8 @@ log "体检"
 for c in node npm curl tar rsync; do
   command -v "$c" >/dev/null 2>&1 || die "未找到命令：$c"
 done
-[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || die "Node 需 22 或更高（当前 $(node -v)）"
+node "$(dirname "${BASH_SOURCE[0]}")/check-node.cjs" \
+  || die "Node 需 22.13+ 或 24+（当前 $(node -v)）"
 
 # 数据文件绝不能落在代码目录里，否则替换代码目录时会把数据一起带走
 case "$(cd "$(dirname "$DB_PATH")" 2>/dev/null && pwd)/$(basename "$DB_PATH")" in
@@ -209,17 +210,7 @@ if [ "$DO_CHECK" -eq 1 ]; then
   exit 0
 fi
 
-# ── 8. 备份数据库 ──────────────────────────────────────────────
-take_lock
-if [ "$DO_BACKUP" -eq 1 ]; then
-  log "备份数据库"
-  [ -f "$DB_PATH" ] || die "数据库不存在：$DB_PATH；已中止升级"
-  [ -f "$APP_DIR/deploy/backup.sh" ] || die "缺少安全备份入口 deploy/backup.sh；已中止升级"
-  DB_PATH="$DB_PATH" BACKUP_DIR="$BACKUP_DIR" bash "$APP_DIR/deploy/backup.sh" \
-    || die "备份失败，已中止升级（不冒险动生产数据）"
-fi
-
-# ── 9. 下载源码包 ──────────────────────────────────────────────
+# ── 8. 下载并预检源码包（先于备份，确保备份逻辑与本次版本配套） ────────
 TMP="$(mktemp -d /tmp/morrow-update.XXXXXX)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
@@ -235,6 +226,17 @@ tar tzf "$TMP/src.tgz" >/dev/null 2>&1 || die "源码包损坏（tar 解不开�
 mkdir -p "$TMP/src"
 tar xzf "$TMP/src.tgz" -C "$TMP/src" --strip-components=1
 [ -f "$TMP/src/deploy/deploy.sh" ] || die "源码包结构不对：缺少 deploy/deploy.sh"
+[ -f "$TMP/src/deploy/backup.sh" ] || die "源码包结构不对：缺少安全备份入口 deploy/backup.sh"
+[ -f "$TMP/src/deploy/check-node.cjs" ] || die "目标版本缺少配套备份运行时契约；请使用经过验证的回滚点恢复旧代码"
+
+# ── 9. 备份数据库 ──────────────────────────────────────────────
+take_lock
+if [ "$DO_BACKUP" -eq 1 ]; then
+  log "备份数据库（使用本次目标版本的 backup.sh）"
+  [ -f "$DB_PATH" ] || die "数据库不存在：$DB_PATH；已中止升级"
+  DB_PATH="$DB_PATH" BACKUP_DIR="$BACKUP_DIR" bash "$TMP/src/deploy/backup.sh" \
+    || die "备份失败，已中止升级（不冒险动生产数据）"
+fi
 
 # ── 10. 持久构建目录与依赖复用 ─────────────────────────────────
 # 在哪儿构建？放在固定的工作目录里，而不是每次新建的临时目录。

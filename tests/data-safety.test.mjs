@@ -9,13 +9,22 @@ import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const bash = process.env.BASH_BIN ?? (process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash');
 const backup = path.join(root, 'deploy/backup.sh');
 const updater = fs.readFileSync(path.join(root, 'deploy/update-from-github.sh'), 'utf8');
-const stage = updater.slice(updater.indexOf('take_lock\nif [ "$DO_BACKUP"'), updater.indexOf('# ── 9.'));
-assert.ok(stage.startsWith('take_lock\n'), 'identify the actual updater backup stage');
+const downloadStart = updater.indexOf('# ── 8.');
+const backupStart = updater.indexOf('# ── 9.');
+const cacheStart = updater.indexOf('# ── 10.');
+assert.ok(downloadStart >= 0 && backupStart > downloadStart && cacheStart > backupStart,
+  'identify download, backup and cache stages in the actual updater');
+const downloadStage = updater.slice(downloadStart, backupStart);
+const stage = updater.slice(backupStart, cacheStart);
+const targetPreflight = downloadStage.split('\n').filter((line) => line.startsWith('[ -f "$TMP/src/deploy/')).join('\n');
+assert.match(targetPreflight, /backup\.sh/, 'target archive must contain the safe backup entry');
+assert.match(stage, /take_lock\n/, 'backup happens after acquiring the lock');
 
 // Git Bash's automatic argv conversion skips paths containing apostrophes.
 // Adapt only the Windows harness; the production script remains POSIX-native.
@@ -34,7 +43,7 @@ function run(command, args, env = {}, cwd = root) {
       childEnv.BASH_ENV = path.join(harness, 'env.sh').replaceAll('\\', '/');
       childEnv.TEST_BIN = harness;
       childEnv.REAL_NODE = process.execPath.replaceAll('\\', '/');
-      for (const key of ['DB_PATH', 'DATA_DIR', 'BACKUP_DIR', 'APP_DIR']) {
+      for (const key of ['DB_PATH', 'DATA_DIR', 'BACKUP_DIR', 'APP_DIR', 'TMP']) {
         if (childEnv[key]) childEnv[key] = childEnv[key].replaceAll('\\', '/');
       }
     }
@@ -153,28 +162,112 @@ test('missing, empty, invalid databases and invalid retention fail without publi
   assert.notEqual(result.status, 0);
 });
 
-test('updater actual backup stage passes detected DB_PATH and fails closed without safe entry', async (t) => {
-  const dir = fixture(t);
+test('first upgrade uses target backup, not installed legacy backup, and fails closed without target entry', async (t) => {
+  // Keep this particular fixture free of apostrophes so the historical script
+  // can execute successfully; quoted-path safety is covered by the backup tests.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'morrow-first-upgrade-'));
+  process.once('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
   const app = path.join(dir, 'app');
   fs.mkdirSync(path.join(app, 'deploy'), { recursive: true });
+  // Historical backup implementation: DATA_DIR only, ignoring DB_PATH. Keep its
+  // actual unsafe Node path interpolation so this regression includes the old entry.
+  const legacyBackup = `#!/usr/bin/env bash
+set -euo pipefail
+DATA_DIR="\${DATA_DIR:-/var/lib/morrow-calendar}"
+BACKUP_DIR="\${BACKUP_DIR:-/var/backups/morrow-calendar}"
+KEEP_DAYS="\${KEEP_DAYS:-30}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BACKUP_DIR"
+if command -v sqlite3 >/dev/null 2>&1; then
+  sqlite3 "$DATA_DIR/calendar.db" ".backup '\${BACKUP_DIR}/calendar-\${STAMP}.db'"
+else
+  node -e "
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync('$DATA_DIR/calendar.db');
+    db.exec(\\"VACUUM INTO '$BACKUP_DIR/calendar-$STAMP.db'\\");
+    db.close();
+  "
+fi
+gzip -f "\${BACKUP_DIR}/calendar-\${STAMP}.db"
+find "$BACKUP_DIR" -name 'calendar-*.db.gz' -mtime "+\${KEEP_DAYS}" -delete
+echo "$(date '+%Y-%m-%d %H:%M:%S') 备份完成：\${BACKUP_DIR}/calendar-\${STAMP}.db.gz"
+`;
+  const installedBackup = path.join(app, 'deploy/backup.sh');
+  fs.writeFileSync(installedBackup, legacyBackup);
+  const tmp = path.join(dir, 'target');
+  const targetDeploy = path.join(tmp, 'src/deploy');
+  fs.mkdirSync(targetDeploy, { recursive: true });
+  fs.writeFileSync(path.join(targetDeploy, 'deploy.sh'), '#!/usr/bin/env bash\nexit 99\n');
   const source = path.join(dir, 'deployed.db');
-  seed(source);
+  const wrongDir = path.join(dir, 'wrong');
+  const wrongSource = path.join(wrongDir, 'calendar.db');
+  seed(source, 'actual-runtime-database');
+  seed(wrongSource, 'wrong-DATA_DIR-database');
+  const sourceCanary = fs.readFileSync(source);
+  const wrongCanary = fs.readFileSync(wrongSource);
   const script = path.join(dir, 'stage.sh');
-  fs.writeFileSync(script, 'set -euo pipefail\nlog(){ :; }; die(){ echo "$*" >&2; exit 1; }; take_lock(){ :; }\n' + stage);
-  const env = { DO_BACKUP: '1', APP_DIR: app, DB_PATH: source, DATA_DIR: path.join(dir, 'wrong'), BACKUP_DIR: path.join(dir, 'backups') };
+  fs.writeFileSync(script, 'set -euo pipefail\nlog(){ :; }; die(){ echo "$*" >&2; exit 1; }; take_lock(){ :; }\n' + targetPreflight + '\n' + stage);
+  const env = { DO_BACKUP: '1', APP_DIR: app, TMP: tmp, DB_PATH: source, DATA_DIR: wrongDir, BACKUP_DIR: path.join(dir, 'backups') };
+  const legacyBackups = path.join(dir, 'legacy-backups');
+  const legacyResult = await run(bash, [installedBackup], { ...env, BACKUP_DIR: legacyBackups });
+  assert.equal(legacyResult.status, 0, legacyResult.output);
+  const legacyDb = restoredSnapshot(legacyBackups);
+  try {
+    assert.equal(legacyDb.prepare('SELECT value FROM history').get().value, 'wrong-DATA_DIR-database',
+      'historical installed backup really ignores the detected runtime DB_PATH');
+  } finally { legacyDb.close(); }
   const missing = await run(bash, [script], env);
   assert.notEqual(missing.status, 0);
+  assert.match(missing.output, /deploy\/backup\.sh/);
   assert.ok(!fs.existsSync(env.BACKUP_DIR));
-  fs.copyFileSync(backup, path.join(app, 'deploy/backup.sh'));
+  fs.copyFileSync(backup, path.join(targetDeploy, 'backup.sh'));
+  fs.copyFileSync(path.join(root, 'deploy/check-node.cjs'), path.join(targetDeploy, 'check-node.cjs'));
   const result = await run(bash, [script], env);
   assert.equal(result.status, 0, result.output);
   const db = restoredSnapshot(env.BACKUP_DIR);
-  assert.equal(db.prepare('SELECT value FROM history').get().value, 'historical');
-  db.close();
+  try {
+    assert.equal(db.prepare('SELECT value FROM history').get().value, 'actual-runtime-database');
+    assert.equal(db.prepare("SELECT count(*) n FROM history WHERE value='wrong-DATA_DIR-database'").get().n, 0);
+  } finally { db.close(); }
+  assert.equal(fs.readFileSync(installedBackup, 'utf8'), legacyBackup);
+  assert.deepEqual(fs.readFileSync(source), sourceCanary);
+  assert.deepEqual(fs.readFileSync(wrongSource), wrongCanary);
   const absent = await run(bash, [script], { ...env, DB_PATH: path.join(dir, 'missing.db') });
   assert.notEqual(absent.status, 0);
   assert.ok(!fs.existsSync(path.join(dir, 'missing.db')));
+  fs.rmSync(path.join(targetDeploy, 'backup.sh'));
+  const missingAgain = await run(bash, [script], { ...env, BACKUP_DIR: path.join(dir, 'missing-target-backups') });
+  assert.notEqual(missingAgain.status, 0);
+  assert.ok(!fs.existsSync(path.join(dir, 'missing-target-backups')));
   assert.ok(!stage.includes('cp -a'));
+});
+
+test('package and four deployment entries share the Node 22.13 or 24+ runtime rule', async () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  assert.equal(pkg.engines.node, '^22.13.0 || >=24.0.0');
+  assert.equal(lock.packages[''].engines.node, pkg.engines.node);
+  const checker = path.join(root, 'deploy/check-node.cjs');
+  const require = createRequire(import.meta.url);
+  const { supportsNode } = require(checker);
+  for (const name of ['backup.sh', 'deploy.sh', 'update.sh', 'update-from-github.sh']) {
+    const text = fs.readFileSync(path.join(root, 'deploy', name), 'utf8');
+    assert.match(text, /node "[^\n]*check-node\.cjs"/, `${name} invokes the shared checker`);
+    assert.ok(!text.includes('process.versions.node'), `${name} does not duplicate the runtime predicate`);
+  }
+  for (const [version, expected] of [
+    ['20.99.0', false], ['22.4.9', false], ['22.5.0', false], ['22.12.0', false],
+    ['22.13.0', true], ['22.23.0', true], ['23.0.0', false], ['23.99.0', false],
+    ['24.0.0', true], ['24.12.0', true], ['25.0.0', true], ['26.12.1', true],
+  ]) {
+    assert.equal(supportsNode(version), expected, `shared predicate: Node ${version}`);
+    const result = await run(process.execPath, ['-e', `
+      Object.defineProperty(process.versions, 'node', { value: ${JSON.stringify(version)} });
+      process.argv = [process.execPath, ${JSON.stringify(checker)}];
+      require('node:module').runMain();
+    `]);
+    assert.equal(result.status, expected ? 0 : 1, `shared CLI: Node ${version}\n${result.output}`);
+  }
 });
 
 test('smoke rejects all remote bases before imports or requests and preserves inherited canary', async (t) => {

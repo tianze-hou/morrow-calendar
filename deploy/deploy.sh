@@ -22,8 +22,8 @@ die() { printf '\033[31m[失败]\033[0m %s\n' "$*" >&2; exit 1; }
 # ── 1. 环境检查 ────────────────────────────────────────────────
 log "检查运行环境"
 command -v node >/dev/null 2>&1 || die "未找到 node，请先安装 Node.js 22 或更高版本"
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge 22 ] || die "Node 版本过低（当前 $(node -v)），需要 22 或更高"
+node "$SRC_DIR/deploy/check-node.cjs" \
+  || die "Node 版本不受支持（当前 $(node -v)），需要 22.13+ 或 24+"
 command -v npm >/dev/null 2>&1 || die "未找到 npm"
 log "Node $(node -v) / npm $(npm -v)"
 

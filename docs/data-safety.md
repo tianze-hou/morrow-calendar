@@ -4,6 +4,10 @@
 `node:sqlite`, Bash and gzip required). Windows defaults to Git Bash; override
 `BASH_BIN` if needed. No production connection, credentials or real data is used.
 
+Production and CI require Node.js `^22.13.0 || >=24.0.0`. The fallback backup
+implementation uses unflagged `node:sqlite`, available starting with Node 22.13.
+Deploy, update and backup entrypoints enforce the same supported-version rule.
+
 ## Backup contract
 
 `DB_PATH` is the single database path. If unset or empty, the backwards-compatible
@@ -26,8 +30,10 @@ files immediately inside `BACKUP_DIR`; other files and subdirectories remain.
 An open writer can continue committing after the snapshot: a backup is a recovery
 point, not proof that subsequent writes have been captured.
 
-The GitHub updater passes its detected `DB_PATH` and `BACKUP_DIR` explicitly to
-the backup entry. Its existing path selection gives a nonempty `DB_PATH=` from
+The GitHub updater downloads and validates the target package first, then invokes
+that package's `deploy/backup.sh`, avoiding the older installed script during a
+first upgrade. It passes its detected `DB_PATH` and `BACKUP_DIR` explicitly. Its
+existing path selection gives a nonempty `DB_PATH=` from
 `ENV_FILE` priority, then invocation `DB_PATH`, then `DATA_DIR/calendar.db`.
 A missing database or missing backup entry aborts the normal update; there is no
 live-file `cp` fallback. The existing explicit `--no-backup` remains an operator

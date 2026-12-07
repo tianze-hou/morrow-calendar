@@ -14,20 +14,12 @@ npm run dev      # 后端 8787 + 前端 5173
 提交 PR 前请至少跑通：
 
 ```bash
-npm test             # Node + tsx 单测和客户端架构约束；mock fetch，不启动服务、不读写数据库
+npm test             # 单测：HTTP 客户端、分页、日程草稿转换（mock fetch，不起服务不碰库）
 npm run typecheck    # 全量类型检查
-npm run smoke        # 端到端自测，会起一个临时库并把结果打印出来
+npm run smoke        # 端到端冒烟（临时库 + 临时端口，跑完自删）
 ```
 
-`npm test` 先检查测试代码类型，再运行 HTTP 客户端、分页与日程草稿转换测试。CI 运行该命令、
-`typecheck` 与完整构建。数据安全回归另用 `npm run test:data-safety`，其中包含隔离 smoke。
-smoke 当前拒绝 `SCHEDULE_API_BASE`，忽略继承的数据库及鉴权配置，仅使用自己的临时实例。
-
-前端当前范围加载使用 `events.listAll()`，`events.list()` 仍保留单页数组契约并支持
-`offset`。分页按实际返回条数推进，依据 `meta.total` 判断完成；没有 total 时读到空页。
-重复日程 id、空中间页、总数变化或 1000 页安全上限会报错，不把部分结果当成完整列表。
-这是 offset 分页，不提供跨页数据库快照；加载期间出现变更时应刷新重试。
-回收站仍只展示服务端返回的列表，清空确认必须使用全局 total，不能用已加载条数代替。
+CI 会跑 `test`、`typecheck` 和完整构建。数据安全回归用 `npm run test:data-safety`（含隔离冒烟）。
 
 ## 代码约定
 

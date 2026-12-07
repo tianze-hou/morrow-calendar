@@ -20,7 +20,7 @@
 
 关于驱动的选择：留空 `DB_DRIVER` 即自动（原生优先、WASM 兜底），这是推荐配置。两者写入路径都走同一份 SQL 与事务，业务代码不用改。
 
-想要确定性（比如容器里只想装一个），明确写 `DB_DRIVER=better-sqlite3`：此时装不上会直接启动失败，不会静默降级，免得线上"以为在用原生、其实在跑 WASM"。写 `DB_DRIVER=wasm` 则完全跳过原生加载。
+想要确定性（比如容器里只想装一个），明确写 `DB_DRIVER=better-sqlite3`：装不上会直接启动失败，不会静默降级到 WASM。写 `DB_DRIVER=wasm` 则完全跳过原生加载。
 
 WASM 驱动使用 `journal_mode = DELETE` 而不是 WAL，因为 WAL 在该 VFS 实现下会间歇抛 `disk I/O error`。所以升级或迁移时若发现 `calendar.db-journal`、`calendar.db.lock` 残留文件，直接删掉即可，它们是异常退出留下的陈旧回滚日志。
 
@@ -181,7 +181,7 @@ schedule.example.com {
 caddy fmt --overwrite /etc/caddy/Caddyfile && systemctl reload caddy
 ```
 
-关于 Caddy 前置认证：现在应用自己就有登录与令牌，不需要再叠一层 `basic_auth`。如果仍要加，注意 `basic_auth` 会连 `/api` 一起拦，AI Agent 将调不动接口，届时应把 `/api*` 单独放行。更简单的做法是直接用应用自己的 `AUTH_ENABLED=true` 加令牌。
+关于 Caddy 前置认证：应用自带登录和令牌，不需要再叠一层 `basic_auth`。如果仍要加，注意 `basic_auth` 会连 `/api` 一起拦，AI Agent 将调不动接口，届时应把 `/api*` 单独放行。更简单的做法是直接用应用自带的 `AUTH_ENABLED=true` 加令牌。
 
 ### 5.5 MCP 端点的反代要点（必读）
 
@@ -189,7 +189,7 @@ MCP 端点是 `POST /api/mcp`，响应默认走 SSE（`text/event-stream`）。�
 
 > **反代不能对它做响应缓冲，否则客户端会一直挂着不返回。**
 
-上面的 `encode gzip` 就是缓冲的来源之一。gzip 要攒够一个块才输出，而 SSE 是「有数据就立刻推一段」，两者天生冲突。表现很典型：`curl` 直接连 8787 秒回，走反代就转圈超时。
+上面的 `encode gzip` 就是缓冲的来源之一。gzip 要攒够一个块才输出，SSE 要求有数据就立刻推。两者冲突。表现很典型：`curl` 直接连 8787 秒回，走反代就转圈超时。
 
 Caddy 的正确写法是把这条路径单独摘出来、关掉 flush 缓冲：
 
@@ -289,9 +289,9 @@ sudo morrow-update --no-backup      # 跳过升级前备份（不建议）
 sudo morrow-update --no-cache       # 不复用构建缓存，强制重新装依赖
 ```
 
-`morrow-update` 是 `deploy/update-from-github.sh` 的短命令入口（装在 `/usr/local/bin`）。这个短命令由脚本自己维护：每次成功运行都会重写一遍，指向注册目录里那份脚本——所以升级脚本本身不需要人工安装，也不会停留在旧路径。当然也可以直接跑脚本本身。
+`morrow-update` 是 `deploy/update-from-github.sh` 的短命令入口（装在 `/usr/local/bin`）。每次成功运行都会重写一遍，指向注册目录里那份脚本，所以升级脚本本身不需要人工安装。也可以直接跑脚本本身。
 
-**为什么不用 `git pull`**：`github.com` 的 HTTPS 在不少网络里是不通的（`git clone` / `git ls-remote` 直接超时），但 `api.github.com` 和 `codeload.github.com` 通常通。所以脚本改成两步走——用 API 把分支名 / tag / commit 解析成确切的 commit sha，再从 codeload 下载该 sha 的源码包，然后交给 `deploy/deploy.sh` 走原有流程。仓库公开时全程免鉴权，**服务器上不需要放任何密钥**。
+**为什么不用 `git pull`**：`github.com` 的 HTTPS 在不少网络里不通（`git clone` / `git ls-remote` 直接超时），但 `api.github.com` 和 `codeload.github.com` 通常通。所以脚本改成两步走：用 API 把分支名 / tag / commit 解析成确切的 commit sha，再从 codeload 下载该 sha 的源码包，然后交给 `deploy/deploy.sh` 走原有流程。仓库公开时全程免鉴权，服务器上不需要放任何密钥。
 
 脚本按顺序做这些事：
 
@@ -307,7 +307,7 @@ sudo morrow-update --no-cache       # 不复用构建缓存，强制重新装依
 
 第 5 步之后任一步失败，会自动用回滚点重新部署一次；回滚也失败时会明确告诉你服务可能处于停止状态、该查什么日志。数据目录全程不碰。
 
-构建目录为什么是固定的：`node_modules` 有 280MB，`npm ci` 装一遍约 13 秒，来回拷两次反而更慢。所以构建不再在临时目录里做，而是固定在一个工作目录里——源码每次整体覆盖，依赖留在原地。依赖真有变化（`package-lock.json` 变了）或 Node 大版本变了，标记失效，自动回到完整安装并把新依赖同步到安装目录。
+构建目录为什么是固定的：`node_modules` 有 280MB，`npm ci` 装一遍约 13 秒，来回拷两次反而更慢。所以构建固定在一个工作目录里，源码每次整体覆盖，依赖留在原地。`package-lock.json` 变了或 Node 大版本变了，标记失效，重新完整安装并同步到安装目录。
 
 想固定线上版本就在本地打 tag（`git tag v0.3.0 && git push --tags`），服务器上 `sudo morrow-update v0.3.0`；回退就再执行一次旧 tag。
 
@@ -337,7 +337,7 @@ git checkout <上一个版本> && sudo bash deploy/deploy.sh
 
 数据库 schema 变更由 `user_version` 迁移机制自动处理。当前版本是 3：新增 `users` / `sessions` / `api_tokens` / `calendars` 四张表，`events` 补了 `user_id`、`deleted_at` 列与索引。旧库升级无需手工干预，升级到 v3 后第一次启动会自动创建管理员并接管历史数据。升级前建议先跑一次 `deploy/backup.sh`。
 
-> 三处环境怎么对齐：代码只有一份真相源（GitHub），本地写、推远端、服务器拉取，三处都不手改线上文件。数据（`calendar.db`）不进 git、也不进服务器上的代码目录，因此「同步代码」永远不会碰数据。想让线上固定某个版本，就在本地 `git tag v0.3.0 && git push --tags`，服务器上 `sudo morrow-update v0.3.0` 即可；要回退就再执行一次旧 tag。
+> 三处环境怎么对齐：代码只有一份真相源（GitHub），本地写、推远端、服务器拉取，三处都不手改线上文件。数据（`calendar.db`）不进 git、也不进服务器上的代码目录，所以同步代码永远不会碰数据。想让线上固定某个版本，就在本地 `git tag v0.3.0 && git push --tags`，服务器上 `sudo morrow-update v0.3.0` 即可；要回退就再执行一次旧 tag。
 
 ## 8. 健康检查与验收
 

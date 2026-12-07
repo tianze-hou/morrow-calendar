@@ -1,42 +1,47 @@
-# Architecture decisions
+# 架构决策记录
 
-## Shared browser transport and draft mapping
+记录项目中几个值得说明的技术决策，方便日后翻阅时知道当时为什么这么选。
 
-The HTTP client consumes the shared response union and owns a single fetch and envelope parser. Plain and metadata-returning methods project that result; ICS downloads share the transport and error parser. API methods, authentication detection, cookie behavior and response shapes remain stable. Runtime checks cover envelopes, not every endpoint DTO.
+## HTTP 客户端与日程草稿转换
 
-Event draft conversion is a pure module used by both create and update. Create omits empty optional text; update sends explicit empty description/location so users can clear prior values. Timezone and all-day interval behavior are unchanged.
+**问题：** 前端和后端共用一套类型（`shared/types.ts`），但接口调用散落在各处，响应解析各写各的。
 
-Independent review found no new P0/P1 issues. The 24 contract tests, strict typecheck and complete Vite/esbuild build passed. Architecture tests prevent browser fetch bypass and a second envelope definition. Remaining separate concerns: endpoint DTO runtime checks and consistent React session-expiry handling.
+**做法：** HTTP 客户端统一收到 `api/client.ts` 一个地方，所有请求共用一个 fetch 和信封解析器。日程草稿到请求体的转换抽成纯函数，创建和更新都用它。区别是创建时省略空的可选字段，更新时显式发空字符串（用户才能清掉已有的备注和地点）。
 
-## Consistent backup and isolated smoke
+24 个契约测试、类型检查和完整构建都过了。架构测试会拦住两件事：绕过 `client.ts` 直接 fetch、以及在别处再写一份信封定义。
 
-Database backup has one entrypoint and explicit source path. It snapshots committed WAL, checks integrity, compresses in a private staging directory and publishes a unique backup. The updater passes its resolved DB path and fails closed without a safe backup entrypoint; it no longer copies a live main DB as a fallback.
+## 数据库备份与冒烟测试隔离
 
-Smoke tests own an ephemeral directory, DB and loopback port. Inherited DB paths cannot be deleted and remote targets are rejected before application import. Six safety tests exercise WAL/concurrent writes, restoration, quoted paths, invalid sources and inherited canaries.
+**问题：** 备份脚本以前有多个入口，路径拼接不统一；冒烟测试有可能误操作到真实数据库。
 
-Before this release, the sqlite3 CLI branch was also exercised on the deployment host using only a synthetic temporary database: WAL/concurrent writes, quoted paths, restored integrity, historic row and unknown BLOB preservation all passed. This complements local Node SQLite fallback tests.
+**做法：**
 
-Production data stays outside code. This release changes no schema, ownership, permissions policy, dependency versions or business time semantics. A code rollback must keep live data in place; restoring a database backup is a separate recovery action because it can discard writes made after that snapshot.
+- 备份只有一个入口，显式传源路径。先快照（包括 WAL 里已提交的数据），校验完整性，gzip 压缩后原子重命名发布。失败不会留下半成品备份。
+- 冒烟测试每次在临时目录里建新库、绑随机端口。继承来的 `DB_PATH` 不会被删除，`SCHEDULE_API_BASE` 存在时直接拒绝启动，防止测试打到线上。
 
-## First-upgrade backup compatibility
+6 个数据安全测试覆盖了：WAL 并发写入、带引号的路径、损坏的源文件、继承的数据库不被篡改等场景。
 
-Independent review identified a first-upgrade gap: calling an installed older backup script can ignore a custom DB_PATH. The updater now downloads and validates the target package first and invokes its paired backup entrypoint under the update lock. Targets predating the backup/runtime contract are rejected; the explicit rollback procedure remains separate. Both Git and GitHub updater paths use the canonical backup implementation.
+## 首次升级时的备份兼容
 
-Node runtime support is defined once by `deploy/check-node.cjs` and mirrored by package engines (`^22.13.0 || >=24.0.0`). All deployment/backup entrypoints call that checker. Node 22.13 is the first Node 22 release with unflagged node:sqlite; earlier Node 22 releases and Node 23 are outside this product's supported deployment range.
+**问题：** 用 `update-from-github.sh` 第一次升级时，服务器上装的是旧版备份脚本。旧脚本可能不认自定义的 `DB_PATH`，导致备份的不是真正的数据库。
 
-The first release's host used the same actual/default DB path, and a separate explicit-path backup was restored and validated before deployment. After that release all seven database table hashes matched the pre-release snapshot exactly. This evidence does not excuse the generic first-upgrade defect; the follow-up fixes the invariant and adds an old-script/wrong-default-database regression test.
+**做法：** 升级脚本先下载目标版本的代码包，再调目标版本里配套的 `backup.sh` 做备份，不调服务器上已装的旧版本。目标版本太老、没有规范的备份入口就直接拒绝自动升级。
 
-## Complete range reads and truthful trash counts
+Node 版本要求统一写在 `deploy/check-node.cjs` 一个地方，`package.json` 的 `engines` 与之镜像。所有部署和备份入口都调同一个检查。
 
-The client keeps its single-page `events.list` compatibility method, but the calendar uses `events.listAll` to load every page matching a snapshotted query. Offsets advance by returned row count. Reported totals, duplicate IDs, empty intermediate pages and stalled responses are checked; a failed or inconsistent read never returns a partial range as complete. No-meta responses read until an empty page; a finite request guard reports an error rather than truncating silently.
+## 完整范围加载与回收站计数
 
-Trash rendering remains bounded to the server's returned list, while its total and permanent-deletion confirmation come from metadata. The dialog states when unloaded events are included; missing totals are described as unknown. The destructive API is unchanged and unavailable while list state is loading, failed or busy.
+**问题：** 前端以前只加载一页日程，回收站的"清空"按钮用的是已加载条数而不是总数，可能误导用户。
 
-Offset pagination is not a cross-request database snapshot. Equal-count concurrent replacement cannot always be detected. A server snapshot/cursor protocol is a separate future contract; this change does not pretend to provide one or alter schema.
+**做法：**
 
-## Locked release metadata
+- 日历视图改用 `events.listAll()` 逐页加载完整范围。offset 按实际返回条数推进，用 `meta.total` 判断是否加载完。遇到重复 id、空中间页、total 变化或超过 1000 页就报错——宁可报错也不把残缺数据当完整数据用。
+- 回收站的总数和清空确认都用服务端返回的 `meta.total`，不用前端已加载的条数。如果 total 拿不到，界面会标注"未知"，不会瞎猜。
 
-After private downloads finish, the updater refreshes its installed SHA under the
-deployment lock. Rollback labels therefore describe the code actually snapshotted,
-and a target installed by another updater is skipped unless forced. A synthetic
-lock-acquisition fixture verifies refresh, non-force skip and force continuation.
+这是 offset 分页，不保证跨请求的数据库快照一致性。加载过程中如果有并发写入，前端会提示刷新。快照级别的一致性是另一个话题，这次不做。
+
+## 升级过程中的版本元数据刷新
+
+**问题：** 升级脚本下载完代码后、部署之前，另一个升级进程可能已经改了版本号文件，导致回滚标签指向错误的代码。
+
+**做法：** 下载完成后在部署锁内刷新已安装的 SHA 记录，回滚标签就一定对应实际快照过的代码。发现目标版本已被另一个进程装好，默认跳过（除非 `--force`）。

@@ -2,7 +2,7 @@
 
 一个自带 AI-native REST 后端的日程管理系统，前端基于 [`@ilamy/calendar`](https://ilamy.dev) v3。
 
-它的出发点是：浏览器里能做的事，AI Agent 也应该能通过接口做到。Agent 不用解析页面、不用截图识别，读一次 `GET /api/meta` 或拉一份 `GET /api/agent.md` 就能掌握全部能力，之后所有读写都走结构化 JSON。
+它的出发点是：浏览器里能做的事，AI Agent 也能通过接口做到。Agent 读一次 `GET /api/meta` 或拉一份 `GET /api/agent.md` 就知道全部能力，之后所有读写走结构化 JSON。
 
 | | |
 | --- | --- |
@@ -20,29 +20,49 @@
 
 ## 为什么说它是 AI-native
 
-「给 AI 留个接口」和「本来就是给 AI 用的」是两件事。这个项目在后者上做了一些具体的事，都不大，但连起来能让 Agent 少犯很多错：
+「给 AI 留个接口」和「打一开始就给 AI 用的」是两件事。这个项目属于后者。下面这些设计单看都不大，串起来能让 Agent 少犯很多错。
 
-**服务自描述。** `GET /api/meta` 一次返回鉴权方式、能力开关、全部枚举、各项上限，以及端点清单——每条都带 `riskLevel`（safe / confirm / danger）和是否需要登录。里面还塞了一份 `quickstart` 上手序列，照抄就能跑通一次完整读写。Agent 不必先读源码，也不必先啃文档。
+### 服务自描述
 
-**一页式简报。** `GET /api/agent.md` 把上面这些东西摊成一段 Markdown。人类用一条 `curl` 就能抓下来，直接贴进对话，省掉手工摘抄协议的环节。这份简报与 `/meta` 同源生成，不会出现两边各说各话。
+`GET /api/meta` 返回鉴权方式、能力开关、枚举值、各项上限和完整端点清单（每条带 `riskLevel` 和是否需要登录），还附了一份 `quickstart`，照着走就能跑通一次完整读写。
 
-**写操作可以预演。** 任何 `POST / PATCH / PUT / DELETE` 都能加 `?dry_run=true`，服务端返回将要发生的 `changes`（改动前后对比）与 `warnings`，但不落库。Agent 由此可以先把「打算做什么」摆出来让人看，得到同意再真写。
+`GET /api/agent.md` 是同一份数据的 Markdown 版，`curl` 抓下来直接贴进对话。
 
-**错误是给机器读的。** 失败统一返回 `{ code, message, details, hint }`：`code` 是稳定枚举，`details` 精确到字段，`hint` 直接写下一步该做什么。Agent 按 `code` 分支就能自愈，不必去猜 `message` 里那句话什么意思。
+### 写操作可以预演
 
-**时间不用自己算。** `?window=today | tomorrow | this_week | next_7_days | ...` 交给服务端解析成区间，响应里的 `meta.resolvedRange` 把实际算出的范围带回来供核对。让模型去推算「下周」是哪几天，是很容易出错的一步。
+任何写操作加 `?dry_run=true`，服务端走完全部逻辑（校验、冲突检测、权限检查）但不落库，返回 `changes`（前后对比）和 `warnings`。先看看会发生什么，没问题再真写。
 
-**重试不会重复。** 创建时带 `Idempotency-Key`，重复提交会命中缓存并返回第一次的结果；并发写入用 `If-Match` + `version` 做乐观锁，拿到的是 `VERSION_CONFLICT` 而不是静默覆盖。
+### 结构化错误
 
-**批量可控。** `POST /api/events/batch` 单次最多 50 条，支持整批 `dry_run`，也支持 `atomic: true`（先全量预检，失败整批回滚），并逐条返回 `succeeded / failed`。
+失败统一返回 `{ code, message, details, hint }`。`code` 是稳定枚举，可以直接 switch；`details` 精确到字段；`hint` 告诉你下一步该怎么办。
 
-**风险分级写进了数据。** 端点的 `riskLevel` 不是文档里的君子协定，而是 `/meta` 里能读到的字段。Agent 可以据此决定哪些自主执行、哪些必须先问人，不需要把这套规则硬编码在自己的提示词里。
+### 语义化时间窗口
 
-**回收站兜底。** 删除默认是软删除，恢复是一条 safe 接口。Agent 手滑删错，代价是一条命令，不是一次重建。
+`?window=today | tomorrow | this_week | next_7_days | ...` 让服务端算日期边界，响应里 `meta.resolvedRange` 带回实际范围。省得模型自己算"下周一是几号"算错。
 
-**面向 Agent 的协作规则也开源。** [`skills/morrow-calendar/SKILL.md`](skills/morrow-calendar/SKILL.md) 是一份写给 Agent 看的操作手册——确认流程、风险分级、时间与冲突处理、禁止事项。可以直接作为 skill 装进支持 skill 的客户端。
+### 幂等与乐观锁
 
-**原生支持 MCP。** 除了 REST，服务端内置了 Model Context Protocol 端点（[`/api/mcp`](#原生-mcp-接入)）。支持工具协议的客户端——ChatGPT、Claude Desktop、Cursor、Claude Code——填一个 URL 就能连上，自己发现能力，不用读协议文档，也不用手工描述每个接口。上面这些设计（dry_run、风险分级、回收站）在 MCP 里一样生效，而且写操作**默认就是试运行**，想真正落库必须显式传 `dry_run: false`。
+创建时带 `Idempotency-Key`，重试不会重复创建；并发写入用 `If-Match` + `version`，冲突时返回 `VERSION_CONFLICT` 而不是静默覆盖。
+
+### 批量操作
+
+`POST /api/events/batch` 单次最多 50 条，支持整批 `dry_run` 和 `atomic: true`（全量预检，任一失败整批回滚），逐条返回结果。
+
+### 风险分级
+
+端点的 `riskLevel`（safe / confirm / danger）写在 `/meta` 里，Agent 直接读，自己决定哪些操作可以自主执行、哪些要先问人。
+
+### 回收站
+
+删除默认是软删除，恢复是一条 safe 接口。删错了恢复一下就行。
+
+### Agent 协作规则
+
+[`skills/morrow-calendar/SKILL.md`](skills/morrow-calendar/SKILL.md) 是写给 Agent 的操作手册：确认流程、风险分级、时间处理、禁止事项。支持 skill 的客户端可以直接加载。
+
+### 原生 MCP
+
+服务端内置 [Model Context Protocol 端点](#原生-mcp-接入)（`POST /api/mcp`）。ChatGPT、Claude Desktop、Cursor、Claude Code 填一个 URL 就能连上，自动发现 17 个工具，不用手写接口描述。上面说的 dry_run、风险分级、回收站在 MCP 里都一样用，而且写操作**默认就是试运行**，要真写得显式传 `dry_run: false`。
 
 ## 功能
 
@@ -116,7 +136,7 @@ npm run passwd -- --user admin --password '新口令'
 
 ## 交给 AI 部署
 
-下面这段可以整段复制给你惯用的 AI Agent（Claude Code、Codex、WorkBuddy 之类），让它自己把项目跑起来。它不是一句「帮我装一下」，而是把每一步的验收标准也写进去了，Agent 没法含糊过去。
+下面这段可以整段复制给你惯用的 AI Agent（Claude Code、Codex、WorkBuddy 之类），让它自己把项目跑起来。每一步都带了验收标准，Agent 跳不过去。
 
 ```text
 请在本机部署 morrow calendar（一个带 AI-native REST 后端的日程系统）。
@@ -137,7 +157,7 @@ npm run passwd -- --user admin --password '新口令'
    curl -fsS https://你的域名/api/agent.md
 ```
 
-不用 AI 也行，同样的步骤见 [`docs/deployment.md`](docs/deployment.md)——那里有一键 systemd 部署脚本和完整配置项。
+不用 AI 也行，同样的步骤见 [`docs/deployment.md`](docs/deployment.md)，那里有一键 systemd 部署脚本和完整配置项。
 
 已经在服务器上跑起来之后，升级到最新版本用一条命令（自动备份、健康检查，失败自动回滚，数据不受影响）：
 
@@ -151,10 +171,10 @@ sudo morrow-update v0.3.0          # 指定 tag / 分支 / commit
 
 几点实现上的取舍：
 
-- **不走 `git pull`**：用 `api.github.com` 解析版本、`codeload.github.com` 下载源码包，服务器不需要放密钥、也不需要 git 工作副本——`github.com` 的 HTTPS 在很多网络里不通，那两个域名通常通。服务器上只有 git 工作副本时用 `deploy/update.sh`。
-- **依赖没变就不重装**：构建固定跑在 `/var/cache/morrow-calendar/work` 里，`package-lock.json` 与 Node 版本都没变时直接沿用那里的 `node_modules`，跳过 `npm ci`，也不再把 280MB 的依赖来回拷——这两步原本比构建本身还慢。
-- **短命令自己维护**：`update-from-github.sh` 每次成功运行都会把 `/usr/local/bin/morrow-update` 重写成指向注册目录里那份脚本，不需要另外安装，也不会指向旧路径。
-- **并发保护**：升级过程持有 `/var/lock/morrow-update.lock`，第二个 `morrow-update` 会被直接拒绝，不会两个进程一起写代码目录。
+- **不走 `git pull`**：用 `api.github.com` 解析版本、`codeload.github.com` 下载源码包。服务器不需要放密钥，也不需要 git 工作副本。这两个域名比 `github.com` 主站在国内更容易通。
+- **依赖没变就不重装**：构建固定在 `/var/cache/morrow-calendar/work`，`package-lock.json` 和 Node 版本都没变时跳过 `npm ci`。
+- **短命令自己维护**：每次成功升级都会重写 `/usr/local/bin/morrow-update`，不需要另外安装。
+- **并发保护**：升级持有文件锁，第二个进程会被拒绝。
 
 ## 命令一览
 
@@ -215,7 +235,7 @@ morrow-calendar/
 | 上手成本 | 要读协议文档才知道有什么能力 | 连上就会自己列出 17 个工具 |
 | 鉴权 | `Authorization: Bearer <令牌>` | 同一枚令牌，无需另开凭据 |
 
-两者**共用同一份 service 与 repository**，所以不会出现「MCP 删了但 REST 报错」这种两套实现打架的情况。MCP 的存在并不让 REST 过时——前端页面本身就跑在 REST 上。
+两者共用同一份 service 和 repository，不会出现两套实现不一致的问题。前端页面本身就跑在 REST 上，MCP 是给 Agent 多开的一条路。
 
 ### 原生 MCP 接入
 
@@ -237,7 +257,7 @@ morrow-calendar/
 
 > ChatGPT 走 Settings → Connectors 添加自定义连接器，**要求公网 HTTPS**，且对个人版可能限制为只读工具（写工具可能不触发），详见后文「已知边界」。
 
-**最重要的一条约定**：写操作默认试运行。不传 `dry_run` 只返回「将要发生什么」而不落库，必须显式传 `dry_run: false` 才会真正写入。这样即便对面模型忘了先预览，也不会盲改你的日程。
+**最重要的一条约定**：写操作默认试运行。不传 `dry_run` 只返回「将要发生什么」，不落库；必须显式传 `dry_run: false` 才真正写入。模型忘了先预览也不会盲改日程。
 
 已注册的工具（17 个）：
 
@@ -263,7 +283,7 @@ morrow-calendar/
 
 ## 界面
 
-初始化引导——库里还没有用户时，第一个看到的就是这一页，首个管理员在这里创建：
+初始化引导。库里还没有用户时，第一个看到的就是这一页，首个管理员在这里创建：
 
 ![初始化引导](docs/screenshots/setup.png)
 
@@ -275,7 +295,7 @@ morrow-calendar/
 
 ![设置](docs/screenshots/settings.png)
 
-「用户」标签页是管理员的多用户后台——建号、升降角色、停用、重置他人口令，都在这里：
+「用户」标签页是管理员的多用户后台，建号、升降角色、停用、重置他人口令都在这里：
 
 ![用户管理](docs/screenshots/settings-users.png)
 
@@ -302,21 +322,21 @@ morrow-calendar/
 
 ## TODO
 
-按优先级排列，每项都尽量写到可以直接开工的程度。更详细的拆解、依赖与风险评估见 `docs/roadmap.md`。
+按优先级排列。详细拆解和依赖关系见 `docs/roadmap.md`。
 
-- [ ] **重复日程（RRULE 展开）**。挂 `recurrencePlugin`，后端实现 RFC 5545 展开，编辑 / 删除时支持「仅此次 / 此后全部 / 全部」。冲突检测要从「两条区间重叠」升级为「展开后实例两两比对」。这是全项目最复杂的一块，建议单独开一轮。
-- [x] **`.ics` 导出**。`GET /api/export/events.ics`，可按区间 / 分组 / 指定 id 导出；界面上是头部那个「导出」——选着分组就只导那一组。定时日程写 UTC、全天日程写 `VALUE=DATE`（`DTEND` 自动加一天），中文按 75 个八位组折行且不会劈开汉字。
-- [ ] **`.ics` 导入**。导入外部日历时先走 `dry_run` 预览字段映射结果，重复判定要能认出「同标题同时间」。导出这半边已经完成，序列化逻辑可以直接借来核对。
-- [ ] **界面多语言（i18n）**。目前界面文案散在各组件里、`@ilamy/calendar` 的 92 项内置翻译写死在 `src/i18n/zh-CN.ts`。先抽成 zh-CN / en-US 两套资源，语言偏好按用户持久化到服务端（和 `theme` 一样存进 `settings` 表）。后端返回的 `message` 暂时保持中文，但 `code` 已经稳定，前端可以按 code 自己映射文案——所以这件事不需要动接口，也不用改数据模型。
-- [ ] **日程提醒**。提前 N 分钟触发，先做浏览器通知，再看要不要加 Webhook / 邮件。依赖一个常驻进程（已有 systemd / pm2 守护）。
-- [x] **键盘快捷键**。`?` 调出速查表（内容由实际生效的绑定生成，不会写一份对不上的文案）；`n` 新建、`t` 回今天、`d/w/m/a` 切视图、`Ctrl/⌘+Enter`（或 `Ctrl/⌘+S`）保存、`Ctrl/⌘+Z` 撤销上一次删除。焦点在输入框里时字母键一律放行给输入框，「撤销文字」不会被抢成「撤销日程」。暂未做通用的撤销 / 重做栈，见 `docs/roadmap.md`。
-- [x] **右键菜单**。日程上右键给出编辑、移到分组、导出这一条（`.ics`）、删除（可撤销）；空白时间格按该时段新建，月视图日期格与全天行按整天新建。组件只提供左键回调，目标靠 `data-testid` 反查；日程列表视图的事件行没有 id 可用，按「同一日期内标题唯一」认，认不准就不弹菜单。
-- [ ] **跨全部历史的关键词搜索与统计视图**。按分组 / 地点聚合，顺便支持「找一段空闲时间」。数据量大时给 `title` 加索引。
-- [ ] **移动端适配**。窄屏下以日视图和日程列表为主，加触摸拖拽。风险低，但要在真机上实测。
-- [ ] **登录限速与账号锁定**。目前没有失败次数限制，暴露在公网前应该补上，或明确要求部署方在反代层限速。
-- [ ] **日历分组共享（只读 / 可写）**。需要把「一条日程只属于一个用户」的硬假设改成「owner 或已授权」，所有查询的过滤条件都要跟着改。
-- [ ] **CalDAV 同步**。让系统日历 / 手机自带日历能双向同步。协议复杂，且要先做完重复日程，否则会丢重复事件。
-- [ ] **服务端 AI 上下文（长期记忆 + 操作流水）**。把「这个实例现在是什么情况」做成服务端的一等数据：一份可维护的长期记忆（约定、偏好、当前目标），加一份自动追加的操作流水（谁在什么时候改了什么，人和 AI 都算）。目的是让任何一次接入的模型先读这里就能接上上下文，而不是每次从零猜。**需要先单独聊一轮设计再动手**，动机、边界与待拍板的问题见 `docs/roadmap.md`。
+- [ ] **重复日程（RRULE）**。挂 `recurrencePlugin`，后端实现 RFC 5545 展开，编辑/删除支持「仅此次/此后全部/全部」。冲突检测要升级为展开后实例间的两两比对。全项目最复杂的一块，建议单独开一轮。
+- [x] **`.ics` 导出**。`GET /api/export/events.ics`，支持按区间/分组/指定 id 导出。全天日程用 `VALUE=DATE`，定时日程写 UTC，中文按 75 个八位组折行且不劈汉字。
+- [ ] **`.ics` 导入**。解析外部 `.ics` 文件，映射字段，`dry_run` 预览后再写入。重复判定用「同标题同时间」。
+- [ ] **界面多语言（i18n）**。把散落在各组件里的文案抽成 zh-CN / en-US 两套资源，语言偏好持久化到服务端。不用动接口，前端按 `code` 映射文案就行。
+- [ ] **日程提醒**。提前 N 分钟触发，先做浏览器通知，再看要不要加 Webhook / 邮件。
+- [x] **键盘快捷键**。`?` 速查表，`n` 新建、`t` 回今天、`d/w/m/a` 切视图、`Ctrl/⌘+Enter` 保存、`Ctrl/⌘+Z` 撤销删除。速查表由实际绑定生成，不会写一份对不上的文案。通用的撤销/重做栈还没做，见 `docs/roadmap.md`。
+- [x] **右键菜单**。日程上右键：编辑、移分组、导出单条、删除；空白时段右键就地新建。四种视图都支持。
+- [ ] **搜索与统计**。跨全部历史的关键词搜索，按分组/地点聚合，空闲时段查找。
+- [ ] **移动端适配**。窄屏以日视图和日程列表为主，加触摸拖拽。
+- [ ] **登录限速**。目前没有失败次数限制，暴露在公网前应该补上。
+- [ ] **日历分组共享**。需要改掉「一条日程只属于一个用户」的硬假设，查询过滤条件要全面改。
+- [ ] **CalDAV 同步**。让系统日历/手机自带日历能双向同步。协议复杂，且要先做完重复日程。
+- [ ] **服务端 AI 上下文**。长期记忆（偏好、约定）+ 操作流水（谁改了什么），让 Agent 接入时能直接接上上下文。设计还没定，详见 `docs/roadmap.md`。
 
 ## 参与与许可
 

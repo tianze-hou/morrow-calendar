@@ -2,7 +2,7 @@
 
 一个自带 AI-native REST 后端的日程管理系统，前端基于 [`@ilamy/calendar`](https://ilamy.dev) v3。
 
-它的出发点是：浏览器里能做的事，AI Agent 也能通过接口做到。Agent 读一次 `GET /api/meta` 或拉一份 `GET /api/agent.md` 就知道全部能力，之后所有读写走结构化 JSON。
+支持在浏览器中管理日程，也支持 AI Agent 通过 REST 或 MCP 读写。`GET /api/meta` 和 `GET /api/agent.md` 提供接口说明，写操作支持预演、幂等和冲突检测。
 
 | | |
 | --- | --- |
@@ -11,26 +11,24 @@
 | 多用户 | 浏览器初始化引导 → 口令登录（scrypt）+ 每用户可签发的 API 令牌，数据按用户严格隔离 |
 | AI 协作 | `GET /api/meta` 自描述、`GET /api/agent.md` 一页简报、`dry_run` 试运行、幂等键、`Idempotency-Key`、机器可读错误码 |
 
-![周视图](docs/screenshots/week.png)
-
-手机上是另一套排布：侧栏变抽屉、日期默认进日视图，时间刻度列也收窄了。
+![白日周视图：工作、下班后与生活三个分组](docs/screenshots/week.png)
 
 <img src="docs/screenshots/mobile.png" alt="手机端日视图" width="300">
 
 
-## 为什么说它是 AI-native
+## AI 接口
 
-「给 AI 留个接口」和「打一开始就给 AI 用的」是两件事。这个项目属于后者。下面这些设计单看都不大，串起来能让 Agent 少犯很多错。
+REST 与 MCP 共用业务逻辑，提供以下能力。
 
 ### 服务自描述
 
-`GET /api/meta` 返回鉴权方式、能力开关、枚举值、各项上限和完整端点清单（每条带 `riskLevel` 和是否需要登录），还附了一份 `quickstart`，照着走就能跑通一次完整读写。
+`GET /api/meta` 返回鉴权方式、能力开关、枚举值、各项上限和完整端点清单（每条带 `riskLevel` 和是否需要登录），以及读写示例 `quickstart`。
 
 `GET /api/agent.md` 是同一份数据的 Markdown 版，`curl` 抓下来直接贴进对话。
 
 ### 写操作可以预演
 
-任何写操作加 `?dry_run=true`，服务端走完全部逻辑（校验、冲突检测、权限检查）但不落库，返回 `changes`（前后对比）和 `warnings`。先看看会发生什么，没问题再真写。
+写操作加 `?dry_run=true`，服务端执行校验、冲突检测与权限检查，返回 `changes`（前后对比）和 `warnings`，不写入数据库。
 
 ### 结构化错误
 
@@ -38,7 +36,7 @@
 
 ### 语义化时间窗口
 
-`?window=today | tomorrow | this_week | next_7_days | ...` 让服务端算日期边界，响应里 `meta.resolvedRange` 带回实际范围。省得模型自己算"下周一是几号"算错。
+`?window=today | tomorrow | this_week | next_7_days | ...` 由服务端计算日期边界，响应中的 `meta.resolvedRange` 返回实际范围。
 
 ### 幂等与乐观锁
 
@@ -54,7 +52,7 @@
 
 ### 回收站
 
-删除默认是软删除，恢复是一条 safe 接口。删错了恢复一下就行。
+删除默认移入回收站，可通过恢复接口找回；恢复操作的风险等级为 safe。
 
 ### Agent 协作规则
 
@@ -68,7 +66,7 @@
 
 | 模块 | 能力 |
 | --- | --- |
-| 初始化 | 首次打开是浏览器里的引导页：自己填用户名和口令创建首个管理员，建完直接进入，不必去控制台抄一次性口令 |
+| 初始化 | 通过浏览器引导页创建首个管理员账号 |
 | 日程 | 创建 / 查看 / 编辑 / 删除、拖拽移动、全天日程、颜色、地点与备注、时间冲突检测 |
 | 视图 | 日、周、月、日程列表（Agenda），周起始日与 12/24 小时制可配 |
 | 日历分组 | 多分组、整组显隐、改名换色、排序；删分组时组内日程自动迁入默认分组 |
@@ -79,7 +77,7 @@
 | 多用户 | 口令登录（scrypt 哈希 + HttpOnly 会话）、管理员建号 / 停用 / 重置口令 / 升降角色 |
 | API 令牌 | 每用户可签发多个长期令牌给 AI Agent 用，明文只显示一次，可随时吊销 |
 | 外观 | 一昼一夜两套暖色配色（米黄纸 / 灯下暖光），切换即时生效并持久化到服务端 |
-| 移动端 | 手机上侧栏收成抽屉、日历默认进日视图；适配刘海与底部安全区；有独立的 favicon 与 iOS 主屏图标 |
+| 移动端 | 日视图、日历抽屉、安全区适配与 iOS 主屏图标 |
 | AI 协作 | `dry_run` 预演、`Idempotency-Key` 防重、机器可读错误码、批量操作与原子回滚 |
 
 ## 快速开始（本地）
@@ -89,15 +87,15 @@ npm install
 npm run dev          # 后端 8787 + 前端 5173
 ```
 
-打开 http://127.0.0.1:5173，页面会显示「初始化」向导，在那里创建第一个管理员账号即可。库里一个用户都没有时，服务端不擅自建号，把这件事交给了浏览器。
+打开 http://127.0.0.1:5173，按「初始化」向导创建管理员账号。
 
-如果你要部署在无浏览器的环境（容器、CI、纯 SSH），在启动前设好 `ADMIN_PASSWORD`，服务端会照旧自动建号并把口令打进启动横幅：
+无浏览器环境（容器、CI、纯 SSH）可在首次启动前设置 `ADMIN_PASSWORD`，由服务端自动创建管理员账号：
 
 ```bash
 ADMIN_PASSWORD='你的口令' npm run dev
 ```
 
-### 不想登录？本机单人模式
+### 本机单人模式
 
 ```bash
 AUTH_ENABLED=false npm run dev
@@ -105,13 +103,13 @@ AUTH_ENABLED=false npm run dev
 
 此时所有请求自动归属内置的 `local` 账号，前端不再出现登录页。只建议在本机用。
 
-### 灌一点演示数据
+### 演示数据
 
 ```bash
 npm run seed         # 5 条日程，分布在「工作 / 学习 / 生活」三个分组
 ```
 
-### 给 AI Agent 发一个令牌
+### 为 AI Agent 签发令牌
 
 ```bash
 npm run token -- --user admin --name "Claude Agent"
@@ -132,11 +130,11 @@ npm run passwd -- --user admin              # 自动生成一个强口令
 npm run passwd -- --user admin --password '新口令'
 ```
 
-改完会同时踢掉该用户的所有登录会话。同一条路在网页版也有：管理员在「设置 → 用户」里可以重置他人口令。
+修改后，该用户的所有登录会话立即失效。管理员也可以在「设置 → 用户」里重置他人口令。
 
 ## 交给 AI 部署
 
-下面这段可以整段复制给你惯用的 AI Agent（Claude Code、Codex、WorkBuddy 之类），让它自己把项目跑起来。每一步都带了验收标准，Agent 跳不过去。
+将下面的步骤复制给 AI Agent，可用于本地部署：
 
 ```text
 请在本机部署 morrow calendar（一个带 AI-native REST 后端的日程系统）。
@@ -157,7 +155,7 @@ npm run passwd -- --user admin --password '新口令'
    curl -fsS https://你的域名/api/agent.md
 ```
 
-不用 AI 也行，同样的步骤见 [`docs/deployment.md`](docs/deployment.md)，那里有一键 systemd 部署脚本和完整配置项。
+完整部署说明、一键 systemd 脚本与配置项见 [`docs/deployment.md`](docs/deployment.md)。
 
 已经在服务器上跑起来之后，升级到最新版本用一条命令（自动备份、健康检查，失败自动回滚，数据不受影响）：
 
@@ -226,7 +224,7 @@ morrow-calendar/
 
 ## AI 怎么用这套接口
 
-有两条入口，**能力完全相同**，差别只在适合谁用：
+REST 与 MCP 提供相同的日程管理能力：
 
 | | REST 接口 | MCP 端点 |
 | --- | --- | --- |
@@ -235,7 +233,7 @@ morrow-calendar/
 | 上手成本 | 要读协议文档才知道有什么能力 | 连上就会自己列出 17 个工具 |
 | 鉴权 | `Authorization: Bearer <令牌>` | 同一枚令牌，无需另开凭据 |
 
-两者共用同一份 service 和 repository，不会出现两套实现不一致的问题。前端页面本身就跑在 REST 上，MCP 是给 Agent 多开的一条路。
+前端使用 REST 接口。REST 与 MCP 共用 service 和 repository。
 
 ### 原生 MCP 接入
 
@@ -257,7 +255,7 @@ morrow-calendar/
 
 > ChatGPT 走 Settings → Connectors 添加自定义连接器，**要求公网 HTTPS**，且对个人版可能限制为只读工具（写工具可能不触发），详见后文「已知边界」。
 
-**最重要的一条约定**：写操作默认试运行。不传 `dry_run` 只返回「将要发生什么」，不落库；必须显式传 `dry_run: false` 才真正写入。模型忘了先预览也不会盲改日程。
+MCP 写操作默认试运行：不传 `dry_run` 时只返回变更预览，显式传 `dry_run: false` 才会写入。
 
 已注册的工具（17 个）：
 
@@ -283,21 +281,25 @@ morrow-calendar/
 
 ## 界面
 
-初始化引导。库里还没有用户时，第一个看到的就是这一页，首个管理员在这里创建：
+创建管理员账号：
 
 ![初始化引导](docs/screenshots/setup.png)
 
-日程编辑弹窗，含日历分组、颜色、时间冲突实时提示：
+编辑日程：
 
 ![日程编辑](docs/screenshots/event-dialog.png)
 
-设置面板，外观 / 账号 / API 令牌 / 用户四个标签页：
+外观设置：
 
 ![设置](docs/screenshots/settings.png)
 
-「用户」标签页是管理员的多用户后台，建号、升降角色、停用、重置他人口令都在这里：
+用户管理：
 
 ![用户管理](docs/screenshots/settings-users.png)
+
+夜间日程列表：
+
+![黑夜主题日程列表](docs/screenshots/agenda-night.png)
 
 ## 技术选型说明
 
